@@ -7,6 +7,7 @@ import {
 } from "@/lib/bufferClient";
 import { isBackendConfigured, postToAppsScript } from "@/lib/appsScriptClient";
 import { readPublishingControls } from "@/lib/publishingControls";
+import { runPrePublishQualityGate } from "@/lib/qualityControlService";
 import { Platform } from "@/types/studio";
 
 interface BufferPublishRequestBody {
@@ -15,6 +16,7 @@ interface BufferPublishRequestBody {
   platform?: Platform;
   postStatus?: string;
   queueStatus?: string;
+  headline?: string;
   caption?: string;
   imageUrl?: string;
   mode?: "addToQueue" | "customScheduled" | "shareNow";
@@ -74,6 +76,27 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { ok: false, error: "Caption cannot be empty." },
         { status: 400 }
+      );
+    }
+
+    const gate = await runPrePublishQualityGate({
+      postId,
+      platform,
+      postStatus,
+      caption,
+      headline: body.headline,
+      imageUrl: body.imageUrl,
+      existingPlatformPostId,
+      queueStatus,
+    });
+    if (gate.result === "BLOCKED") {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `Pre-Publishing Quality Gate BLOCKED: ${gate.blockingReasons.join(" ")}`,
+          qualityGate: gate,
+        },
+        { status: 422 }
       );
     }
 

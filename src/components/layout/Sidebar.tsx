@@ -14,6 +14,7 @@ import {
   BarChart3,
   Cpu,
   Sparkles,
+  ShieldCheck,
   Settings,
   RotateCcw,
   RefreshCw,
@@ -32,6 +33,7 @@ export const NAV_ITEMS = [
   { label: "Analytics", href: "/analytics", icon: BarChart3 },
   { label: "Intelligence", href: "/intelligence", icon: Sparkles },
   { label: "Automation", href: "/automation", icon: Cpu },
+  { label: "Quality Control", href: "/quality-control", icon: ShieldCheck },
   { label: "Settings", href: "/settings", icon: Settings },
 ];
 

@@ -93,6 +93,12 @@ function doGet(e) {
           data: readSheetRecords_('LOGS')
         });
 
+      case 'analytics_snapshots':
+        return studioJsonResponse_({
+          ok: true,
+          data: readSheetRecordsSafe_('ANALYTICS_SNAPSHOTS')
+        });
+
       case 'all':
         return studioJsonResponse_({
           ok: true,
@@ -167,6 +173,18 @@ function readSheetRecords_(tabKey) {
   }
 
   return records;
+}
+
+function readSheetRecordsSafe_(sheetName) {
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss.getSheetByName(sheetName)) {
+      return [];
+    }
+    return readSheetRecords_(sheetName);
+  } catch (e) {
+    return [];
+  }
 }
 
 /**

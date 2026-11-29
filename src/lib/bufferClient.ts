@@ -531,3 +531,191 @@ export async function deleteBufferPost(
 
   return { ok: true };
 }
+
+export interface BufferPostMetricItem {
+  type: string;
+  name: string;
+  value: number;
+  unit?: string;
+}
+
+export interface BufferSentPostNode {
+  id: string;
+  status: string;
+  channelId: string;
+  channelService: string;
+  sentAt: string | null;
+  dueAt: string | null;
+  text: string | null;
+  externalLink: string | null;
+  thumbnailUrl: string | null;
+  metricsUpdatedAt: string | null;
+  metrics: BufferPostMetricItem[];
+}
+
+export async function fetchBufferSentPosts(
+  organizationId: string,
+  maxPages = 4
+): Promise<{ ok: boolean; posts: BufferSentPostNode[]; error?: string }> {
+  const query = `
+    query StudioBufferSentPosts($first: Int, $after: String, $input: PostsInput!) {
+      posts(first: $first, after: $after, input: $input) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        edges {
+          node {
+            id
+            status
+            channelId
+            channelService
+            sentAt
+            dueAt
+            text
+            externalLink
+            metricsUpdatedAt
+            assets {
+              thumbnail
+              source
+            }
+            metrics {
+              type
+              name
+              value
+              unit
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  const collected: BufferSentPostNode[] = [];
+  let after: string | null = null;
+
+  for (let page = 0; page < maxPages; page++) {
+    const res: {
+      ok: boolean;
+      data?: {
+        posts?: {
+          pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+          edges?: Array<{
+            node?: {
+              id: string;
+              status: string;
+              channelId: string;
+              channelService: string;
+              sentAt?: string | null;
+              dueAt?: string | null;
+              text?: string | null;
+              externalLink?: string | null;
+              metricsUpdatedAt?: string | null;
+              assets?: Array<{ thumbnail?: string | null; source?: string | null }>;
+              metrics?: BufferPostMetricItem[];
+            };
+          }>;
+        };
+      };
+      error?: string;
+    } = await queryBufferGraphQL(query, {
+      first: 50,
+      after,
+      input: {
+        organizationId,
+        filter: { status: ["sent"] },
+      },
+    });
+
+    if (!res.ok) {
+      return {
+        ok: collected.length > 0,
+        posts: collected,
+        error: res.error || "Failed to fetch Buffer sent posts.",
+      };
+    }
+
+    const edges = res.data?.posts?.edges ?? [];
+    for (const edge of edges) {
+      const node = edge.node;
+      if (!node) continue;
+      const firstAsset = node.assets?.[0];
+      collected.push({
+        id: node.id,
+        status: node.status,
+        channelId: node.channelId,
+        channelService: node.channelService,
+        sentAt: node.sentAt ?? null,
+        dueAt: node.dueAt ?? null,
+        text: node.text ?? null,
+        externalLink: node.externalLink ?? null,
+        thumbnailUrl: firstAsset?.thumbnail || firstAsset?.source || null,
+        metricsUpdatedAt: node.metricsUpdatedAt ?? null,
+        metrics: node.metrics ?? [],
+      });
+    }
+
+    const pageInfo = res.data?.posts?.pageInfo;
+    if (!pageInfo?.hasNextPage || !pageInfo.endCursor) {
+      break;
+    }
+    after = pageInfo.endCursor;
+  }
+
+  return { ok: true, posts: collected };
+}
+
+export async function fetchBufferAggregatedMetrics(
+  organizationId: string,
+  channelIds: string[],
+  startDateTime: string,
+  endDateTime: string
+): Promise<{
+  ok: boolean;
+  metricsUpdatedAt: string | null;
+  metrics: BufferPostMetricItem[];
+  error?: string;
+}> {
+  const query = `
+    query StudioAggregatedMetrics($input: AggregatedPostMetricsInput!) {
+      aggregatedPostMetrics(input: $input) {
+        metricsUpdatedAt
+        metrics {
+          type
+          name
+          value
+          unit
+        }
+      }
+    }
+  `;
+
+  const res = await queryBufferGraphQL<{
+    aggregatedPostMetrics?: {
+      metricsUpdatedAt?: string | null;
+      metrics?: BufferPostMetricItem[];
+    };
+  }>(query, {
+    input: {
+      organizationId,
+      channelIds: channelIds.length > 0 ? channelIds : undefined,
+      startDateTime,
+      endDateTime,
+    },
+  });
+
+  if (!res.ok || !res.data?.aggregatedPostMetrics) {
+    return {
+      ok: false,
+      metricsUpdatedAt: null,
+      metrics: [],
+      error: res.error || "Failed to fetch aggregated post metrics.",
+    };
+  }
+
+  return {
+    ok: true,
+    metricsUpdatedAt: res.data.aggregatedPostMetrics.metricsUpdatedAt ?? null,
+    metrics: res.data.aggregatedPostMetrics.metrics ?? [],
+  };
+}

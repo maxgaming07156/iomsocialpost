@@ -59,6 +59,8 @@ function doPost(e) {
         return handleUpdateQueueSchedule_(payload);
       case 'record_publish_result':
         return handleRecordPublishResult_(payload);
+      case 'save_analytics_snapshots':
+        return handleSaveAnalyticsSnapshots_(payload);
       default:
         return studioPostJson_({
           ok: false,
@@ -560,4 +562,76 @@ function studioPostJson_(payload) {
   return ContentService
     .createTextOutput(JSON.stringify(payload))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+/* =====================================================
+   6. ANALYTICS SNAPSHOTS (PHASE 7)
+===================================================== */
+
+function handleSaveAnalyticsSnapshots_(payload) {
+  var rows = Array.isArray(payload.snapshots) ? payload.snapshots : [];
+  if (rows.length === 0) {
+    return studioPostJson_({ ok: true, saved: 0 });
+  }
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName('ANALYTICS_SNAPSHOTS');
+  var headers = [
+    'snapshot_id',
+    'captured_at',
+    'date_key',
+    'platform',
+    'channel_id',
+    'buffer_post_id',
+    'post_id',
+    'category',
+    'headline',
+    'published_at',
+    'views',
+    'reach',
+    'likes',
+    'comments',
+    'shares',
+    'saves',
+    'engagement_rate',
+    'external_link',
+    'source'
+  ];
+
+  if (!sheet) {
+    sheet = ss.insertSheet('ANALYTICS_SNAPSHOTS');
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  }
+
+  var colMap = ensureColumns_(sheet, headers);
+  var existingById = {};
+  var lastRow = sheet.getLastRow();
+  if (lastRow >= 2 && colMap.snapshot_id !== undefined) {
+    var existingVals = sheet.getRange(2, colMap.snapshot_id + 1, lastRow - 1, 1).getValues();
+    for (var i = 0; i < existingVals.length; i++) {
+      var sid = String(existingVals[i][0] || '').trim();
+      if (sid) existingById[sid] = i + 2;
+    }
+  }
+
+  var saved = 0;
+  var colCount = Object.keys(colMap).length;
+
+  rows.forEach(function(item) {
+    var sid = String(item.snapshot_id || '').trim();
+    if (!sid) return;
+    var rowData = new Array(colCount).fill('');
+    headers.forEach(function(h) {
+      rowData[colMap[h]] = item[h] !== undefined && item[h] !== null ? item[h] : '';
+    });
+
+    if (existingById[sid]) {
+      sheet.getRange(existingById[sid], 1, 1, colCount).setValues([rowData]);
+    } else {
+      sheet.appendRow(rowData);
+    }
+    saved++;
+  });
+
+  return studioPostJson_({ ok: true, saved: saved });
 }

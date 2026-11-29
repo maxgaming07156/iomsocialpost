@@ -11,6 +11,7 @@ import {
   CalendarDays,
   ListChecks,
   FolderOpen,
+  BarChart3,
   Settings,
   RotateCcw,
   RefreshCw,
@@ -26,6 +27,7 @@ export const NAV_ITEMS = [
   { label: "Publishing Queue", href: "/queue", icon: ListChecks },
   { label: "Publishing Calendar", href: "/calendar", icon: CalendarDays },
   { label: "Media Library", href: "/media-library", icon: FolderOpen },
+  { label: "Analytics", href: "/analytics", icon: BarChart3 },
   { label: "Settings", href: "/settings", icon: Settings },
 ];
 

@@ -32,7 +32,7 @@ export function SettingsView() {
         breadcrumb="Settings"
         description={
           isLive
-            ? "Live read-only view of your Google Sheets SOURCES and SETTINGS tabs."
+            ? "Manage Buffer publishing, Publishing Engine Controls, Google Sheets backup, and live SOURCES/SETTINGS."
             : "Configure RSS sources, AI evaluation preferences, and publishing targets. All controls below are demonstration-only."
         }
         action={
@@ -78,6 +78,24 @@ export function SettingsView() {
 
       {/* Publishing Engine Controls (Phase 6) */}
       <PublishingControlsSection />
+
+      {/* Google Sheets Backup (Phase 12) */}
+      <div className="mb-8 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-white p-4">
+        <div>
+          <h3 className="text-xs font-semibold text-zinc-950">
+            Google Sheets Backup Export
+          </h3>
+          <p className="mt-0.5 text-[11px] text-zinc-500">
+            Download a full JSON snapshot of NEWS, SOCIAL_POSTS, QUEUE, MEDIA, ANALYTICS_SNAPSHOTS, and AUTOMATION_* tabs.
+          </p>
+        </div>
+        <a
+          href="/api/studio/backup"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-950 px-3.5 py-2 text-xs font-semibold text-white hover:bg-zinc-800"
+        >
+          Download JSON Backup
+        </a>
+      </div>
 
       {/* Legacy Direct OAuth (Deprecated — Replaced by Buffer) */}
       <SocialIntegrationsSection />

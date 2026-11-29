@@ -18,6 +18,7 @@ import {
   Settings,
   RotateCcw,
   RefreshCw,
+  LogOut,
   X,
 } from "lucide-react";
 import { useStudio } from "@/context/StudioContext";
@@ -191,9 +192,21 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
               Francis Joe
             </p>
             <p className="truncate text-[11px] text-zinc-500">
-              Editorial Lead · {mode === "live" ? "Phase 2" : "Demo"}
+              Editorial Lead · Studio
             </p>
           </div>
+          <button
+            type="button"
+            title="Sign out"
+            onClick={async () => {
+              await fetch("/api/auth/logout", { method: "POST" });
+              window.location.href = "/login";
+            }}
+            className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-zinc-100 hover:text-[#C81E1E]"
+            aria-label="Sign out"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
         </div>
       </div>
     </div>

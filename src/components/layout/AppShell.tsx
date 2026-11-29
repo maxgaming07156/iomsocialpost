@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { usePathname } from "next/navigation";
 import {
   Menu,
   FlaskConical,
@@ -14,7 +15,9 @@ import { ToastContainer } from "@/components/ui/Toast";
 import { useStudio } from "@/context/StudioContext";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
+
   const {
     connectionStatus,
     isLoading,
@@ -23,6 +26,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     settings,
     refreshData,
   } = useStudio();
+
+  if (pathname === "/login") {
+    return (
+      <>
+        {children}
+        <ToastContainer />
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#FAFAFA] text-zinc-950">

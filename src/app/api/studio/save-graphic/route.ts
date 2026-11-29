@@ -3,6 +3,13 @@ import { isBackendConfigured } from "@/lib/appsScriptClient";
 
 export const dynamic = "force-dynamic";
 
+function getPublicOrigin(req: NextRequest): string {
+  const fwdHost = req.headers.get("x-forwarded-host");
+  const fwdProto = req.headers.get("x-forwarded-proto") || "https";
+  if (fwdHost) return `${fwdProto}://${fwdHost}`;
+  return req.nextUrl.origin;
+}
+
 export async function POST(req: NextRequest) {
   if (!isBackendConfigured()) {
     return NextResponse.json(
@@ -27,19 +34,24 @@ export async function POST(req: NextRequest) {
 
   const postId = String(body.postId || "").trim();
   const fileName = String(body.fileName || "").trim();
-  const pngDataUrl = String(body.pngDataUrl || "").trim();
+  const dataUrl = String(body.pngDataUrl || "").trim();
 
-  if (!postId || !pngDataUrl.startsWith("data:image/png;base64,")) {
+  const isPng = dataUrl.startsWith("data:image/png;base64,");
+  const isJpeg = dataUrl.startsWith("data:image/jpeg;base64,");
+
+  if (!postId || (!isPng && !isJpeg)) {
     return NextResponse.json(
       {
         ok: false,
-        error: "postId and a valid base64 PNG data URL are required.",
+        error: "postId and a valid base64 PNG or JPEG data URL are required.",
       },
       { status: 400 }
     );
   }
 
-  const base64Data = pngDataUrl.replace(/^data:image\/png;base64,/, "");
+  const mimeType = isJpeg ? "image/jpeg" : "image/png";
+  const ext = isJpeg ? "jpg" : "png";
+  const base64Data = dataUrl.replace(/^data:image\/(?:png|jpeg);base64,/, "");
   const baseUrl = process.env.APPS_SCRIPT_URL!.trim();
   const secret = process.env.APPS_SCRIPT_SECRET!.trim();
 
@@ -58,13 +70,19 @@ export async function POST(req: NextRequest) {
         secret,
         action: "save_graphic",
         post_id: postId,
-        file_name: fileName || `insidetheiom-${postId}.png`,
+        file_name: fileName || `insidetheiom-${postId}.${ext}`,
+        mime_type: mimeType,
         base64_data: base64Data,
       }),
     });
 
     const rawText = await response.text();
-    let json: { ok?: boolean; graphic_url?: string; error?: string };
+    let json: {
+      ok?: boolean;
+      graphic_url?: string;
+      file_id?: string;
+      error?: string;
+    };
     try {
       json = JSON.parse(rawText);
     } catch {
@@ -90,10 +108,17 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const origin = getPublicOrigin(req);
+    const publicMediaUrl = json.file_id
+      ? `${origin}/api/studio/media/${json.file_id}.${ext}`
+      : json.graphic_url;
+
     return NextResponse.json({
       ok: true,
       postId,
-      graphicUrl: json.graphic_url,
+      fileId: json.file_id,
+      graphicUrl: publicMediaUrl,
+      driveUrl: json.graphic_url,
     });
   } catch (err) {
     const timedOut = err instanceof Error && err.name === "AbortError";

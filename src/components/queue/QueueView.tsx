@@ -10,6 +10,7 @@ import {
   Plus,
   Loader2,
   Send,
+  XCircle,
 } from "lucide-react";
 import { useStudio } from "@/context/StudioContext";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -35,6 +36,8 @@ export function QueueView() {
     posts,
     enqueueApprovedPost,
     rescheduleQueueItem,
+    refreshData,
+    notify,
   } = useStudio();
 
   const [selectedApprovedPostId, setSelectedApprovedPostId] = useState("");
@@ -45,6 +48,7 @@ export function QueueView() {
 
   const [editingTimes, setEditingTimes] = useState<Record<string, string>>({});
   const [savingQueueId, setSavingQueueId] = useState<string | null>(null);
+  const [cancellingQueueId, setCancellingQueueId] = useState<string | null>(null);
   const [confirmItem, setConfirmItem] = useState<QueueItem | null>(null);
 
   const approvedPosts = useMemo(
@@ -78,16 +82,42 @@ export function QueueView() {
     setSavingQueueId(null);
   };
 
+  const handleCancelInBuffer = async (item: QueueItem) => {
+    if (!item.platformPostId) return;
+    setCancellingQueueId(item.queueId);
+    try {
+      const res = await fetch("/api/buffer/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bufferPostId: item.platformPostId,
+          queueId: item.queueId,
+          postId: item.postId,
+          platform: item.platform,
+        }),
+      });
+      const json = (await res.json()) as { ok: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        notify("Buffer cancel failed", json.error || "Could not delete post in Buffer.");
+        return;
+      }
+      notify("Cancelled in Buffer", `Removed Buffer post ${item.platformPostId}.`);
+      await refreshData();
+    } finally {
+      setCancellingQueueId(null);
+    }
+  };
+
   return (
     <div>
       <PageHeader
         title="Publishing Queue"
         breadcrumb="Publishing Queue"
-        description="Manage scheduled posts in Europe/Isle_of_Man. Only APPROVED posts can be queued. Auto-publishing remains disabled."
+        description="Manage scheduled posts in Europe/Isle_of_Man and submit approved posts to Instagram & TikTok through Buffer."
         action={
-          <Badge variant="muted">
+          <Badge variant="outline">
             <ShieldAlert className="h-3 w-3 text-[#C81E1E]" />
-            Auto-Publishing Disabled
+            Buffer Manual Confirmation
           </Badge>
         }
       />
@@ -213,7 +243,28 @@ export function QueueView() {
                               <Badge variant="dark" className="uppercase">
                                 {item.platform}
                               </Badge>
-                              <Badge variant="red">{item.status}</Badge>
+                              <Badge
+                                variant={
+                                  item.status.toUpperCase() === "PUBLISHED"
+                                    ? "success"
+                                    : item.status.toUpperCase() === "FAILED"
+                                    ? "red"
+                                    : item.status.toUpperCase() ===
+                                        "NOTIFICATION_REQUIRED" ||
+                                      item.status.toUpperCase() === "DRAFT"
+                                    ? "warning"
+                                    : item.status.toUpperCase() === "CANCELLED"
+                                    ? "muted"
+                                    : "dark"
+                                }
+                              >
+                                {item.status}
+                              </Badge>
+                              {item.platformPostId && (
+                                <code className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600">
+                                  Buffer: {item.platformPostId}
+                                </code>
+                              )}
                             </div>
                             <span className="font-mono text-[10px] text-zinc-400">
                               {item.queueId}
@@ -226,6 +277,11 @@ export function QueueView() {
                           <p className="mt-1 line-clamp-2 text-xs text-zinc-600">
                             {post?.caption || "No caption available."}
                           </p>
+                          {item.errorMessage && (
+                            <p className="mt-1.5 rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
+                              {item.errorMessage}
+                            </p>
+                          )}
                         </div>
 
                         <div className="mt-4 flex flex-col gap-2 border-t border-zinc-100 pt-3 sm:flex-row sm:items-center sm:justify-between">
@@ -268,6 +324,24 @@ export function QueueView() {
                               {isSaving ? "Saving..." : "Update Time"}
                             </button>
 
+                            {item.platformPostId &&
+                              item.status.toUpperCase() !== "PUBLISHED" &&
+                              item.status.toUpperCase() !== "CANCELLED" && (
+                                <button
+                                  type="button"
+                                  disabled={cancellingQueueId === item.queueId}
+                                  onClick={() => handleCancelInBuffer(item)}
+                                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-[#C81E1E] transition hover:bg-red-100 disabled:opacity-50"
+                                >
+                                  {cancellingQueueId === item.queueId ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : (
+                                    <XCircle className="h-3 w-3" />
+                                  )}
+                                  Cancel in Buffer
+                                </button>
+                              )}
+
                             {item.status.toUpperCase() !== "PUBLISHED" && post && (
                               <button
                                 type="button"
@@ -275,7 +349,7 @@ export function QueueView() {
                                 className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-zinc-950 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800"
                               >
                                 <Send className="h-3 w-3" />
-                                Review & Publish
+                                Send via Buffer
                               </button>
                             )}
                           </div>

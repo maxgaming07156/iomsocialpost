@@ -3,18 +3,19 @@
 import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
-  CheckCircle2,
+  BellRing,
+  CalendarClock,
   Loader2,
   Send,
   ShieldAlert,
+  Zap,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Badge } from "@/components/ui/Badge";
 import { QueueItem, SocialPost } from "@/types/studio";
-import { IntegrationsStatusPayload } from "@/types/integrations";
+import type { BufferConnectionStatus } from "@/lib/bufferClient";
 import {
   DEFAULT_PUBLISHING_CONTROLS,
-  PublishExecutionResult,
   PublishingControls,
 } from "@/types/publishing";
 import { useStudio } from "@/context/StudioContext";
@@ -26,6 +27,8 @@ interface PublishConfirmationModalProps {
   post: SocialPost | null;
 }
 
+type BufferShareMode = "addToQueue" | "customScheduled" | "shareNow";
+
 export function PublishConfirmationModal({
   open,
   onClose,
@@ -33,15 +36,15 @@ export function PublishConfirmationModal({
   post,
 }: PublishConfirmationModalProps) {
   const { refreshData, notify } = useStudio();
-  const [integrations, setIntegrations] =
-    useState<IntegrationsStatusPayload | null>(null);
+  const [bufferStatus, setBufferStatus] =
+    useState<BufferConnectionStatus | null>(null);
   const [controls, setControls] = useState<PublishingControls>(
     DEFAULT_PUBLISHING_CONTROLS
   );
   const [loadingMeta, setLoadingMeta] = useState(false);
 
-  const [privacyLevel, setPrivacyLevel] = useState("");
-  const [disableComment, setDisableComment] = useState(false);
+  const [shareMode, setShareMode] = useState<BufferShareMode>("addToQueue");
+  const [dueAt, setDueAt] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [resultError, setResultError] = useState<string | null>(null);
@@ -50,130 +53,202 @@ export function PublishConfirmationModal({
     if (!open) return;
     setConfirmed(false);
     setResultError(null);
-    setPrivacyLevel("");
     setLoadingMeta(true);
 
+    if (queueItem?.scheduledAt) {
+      const parsed = Date.parse(queueItem.scheduledAt);
+      if (!Number.isNaN(parsed) && parsed > Date.now()) {
+        setShareMode("customScheduled");
+        setDueAt(queueItem.scheduledAt.slice(0, 16));
+      } else {
+        setShareMode("addToQueue");
+        setDueAt("");
+      }
+    } else {
+      setShareMode("addToQueue");
+      setDueAt("");
+    }
+
     Promise.all([
-      fetch("/api/integrations/status", { cache: "no-store" }).then((r) =>
-        r.json()
-      ),
+      fetch("/api/buffer/status", { cache: "no-store" }).then((r) => r.json()),
       fetch("/api/publishing/controls", { cache: "no-store" }).then((r) =>
         r.json()
       ),
     ])
-      .then(([intJson, ctrlJson]) => {
-        setIntegrations(intJson as IntegrationsStatusPayload);
+      .then(([bufJson, ctrlJson]) => {
+        setBufferStatus(bufJson as BufferConnectionStatus);
         if (ctrlJson?.controls) {
-          const c = ctrlJson.controls as PublishingControls;
-          setControls(c);
-          if (c.testMode) setPrivacyLevel("SELF_ONLY");
+          setControls(ctrlJson.controls as PublishingControls);
         }
       })
       .finally(() => setLoadingMeta(false));
-  }, [open]);
+  }, [open, queueItem?.scheduledAt]);
 
   if (!queueItem || !post) return null;
 
   const platform = queueItem.platform;
-  const accountSummary =
-    integrations &&
-    (platform === "instagram" ? integrations.instagram : integrations.tiktok);
-  const isTikTok = platform === "tiktok";
+  const channel =
+    bufferStatus &&
+    (platform === "instagram"
+      ? bufferStatus.instagramChannel
+      : bufferStatus.tiktokChannel);
+
+  const isNotificationMode = channel?.supportedSchedulingType === "notification";
 
   const handlePublish = async () => {
     setSubmitting(true);
     setResultError(null);
     try {
-      const res = await fetch("/api/publishing/execute", {
+      const isoDueAt =
+        shareMode === "customScheduled" && dueAt
+          ? new Date(dueAt).toISOString()
+          : undefined;
+
+      const res = await fetch("/api/buffer/publish", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           postId: post.id,
           queueId: queueItem.queueId,
           platform,
-          postStatus: queueItem.status || post.status,
+          postStatus: post.status,
+          queueStatus: queueItem.status,
           caption: `${post.caption}\n\n${post.hashtags.join(" ")}`.trim(),
-          headline: post.headline,
           imageUrl: post.graphicUrl || "",
+          mode: shareMode,
+          dueAt: isoDueAt,
           confirmed,
-          privacyLevel: isTikTok ? privacyLevel : undefined,
-          disableComment,
+          existingPlatformPostId: queueItem.platformPostId,
         }),
       });
 
-      const json = (await res.json()) as PublishExecutionResult;
+      const json = (await res.json()) as {
+        ok: boolean;
+        error?: string;
+        bufferPostId?: string;
+        studioStatus?: string;
+        message?: string;
+      };
+
       if (!res.ok || !json.ok) {
-        setResultError(json.error || "Publishing was blocked or failed.");
+        setResultError(json.error || "Buffer submission was blocked or failed.");
         return;
       }
 
       notify(
-        `Published to ${platform.toUpperCase()}`,
-        `Platform Post ID: ${json.platformPostId}`
+        `Buffer (${platform.toUpperCase()}) · ${json.studioStatus ?? "SENT"}`,
+        json.message || `Buffer Post ID: ${json.bufferPostId}`
       );
       await refreshData();
       onClose();
     } catch {
-      setResultError("Network error while executing publish request.");
+      setResultError("Network error while submitting post to Buffer.");
     } finally {
       setSubmitting(false);
     }
   };
 
+  const buttonLabel = submitting
+    ? "Submitting to Buffer..."
+    : controls.testMode
+    ? `Save Draft in Buffer (${platform})`
+    : shareMode === "shareNow"
+    ? `Publish Now via Buffer`
+    : shareMode === "customScheduled"
+    ? `Schedule in Buffer`
+    : `Add to Buffer Queue`;
+
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title="Final Publishing Confirmation"
-      subtitle="Review all details carefully before submitting to the platform API."
+      title="Publish or Schedule via Buffer"
+      subtitle="Review media, caption, and Buffer channel capabilities before submitting."
       maxWidthClass="max-w-xl"
     >
       {loadingMeta ? (
         <div className="flex items-center justify-center py-10 text-xs text-zinc-500">
           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-          Checking account connection & publishing controls...
+          Checking Buffer channels & publishing controls...
         </div>
       ) : (
         <div className="space-y-4 text-xs">
-          {/* Platform + Account + Controls Summary */}
+          {/* Channel + Mode Summary */}
           <div className="grid grid-cols-2 gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3.5">
             <div>
               <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                Platform
-              </span>
-              <p className="mt-1 font-semibold uppercase text-zinc-950">
-                {platform}
-              </p>
-            </div>
-            <div>
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                Connected Account
+                Buffer Channel
               </span>
               <p className="mt-1 font-semibold text-zinc-950">
-                {accountSummary?.accountName || "Not connected"}
+                {channel
+                  ? `@${channel.name} (${platform.toUpperCase()})`
+                  : `No ${platform} channel`}
               </p>
             </div>
             <div>
               <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                Scheduled Time
+                Delivery Capability
               </span>
-              <p className="mt-1 font-mono text-[11px] text-zinc-800">
-                {queueItem.scheduledAt
-                  ? `${queueItem.scheduledAt} (Europe/Isle_of_Man)`
-                  : "Immediate"}
-              </p>
+              <div className="mt-1">
+                {channel ? (
+                  <Badge
+                    variant={isNotificationMode ? "warning" : "success"}
+                  >
+                    {isNotificationMode ? (
+                      <>
+                        <BellRing className="h-3 w-3" />
+                        Mobile Notification
+                      </>
+                    ) : (
+                      <>
+                        <Zap className="h-3 w-3" />
+                        Automatic API
+                      </>
+                    )}
+                  </Badge>
+                ) : (
+                  <Badge variant="red">Missing</Badge>
+                )}
+              </div>
             </div>
             <div>
               <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                Publishing Mode
+                Safety Mode
               </span>
-              <div className="mt-1 flex items-center gap-1.5">
+              <div className="mt-1">
                 <Badge variant={controls.testMode ? "warning" : "dark"}>
-                  {controls.testMode ? "Test Mode ON" : "Live Mode"}
+                  {controls.testMode ? "Test Mode (Draft Only)" : "Live Mode"}
+                </Badge>
+              </div>
+            </div>
+            <div>
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                Post Approval
+              </span>
+              <div className="mt-1">
+                <Badge
+                  variant={
+                    post.status === "APPROVED" || post.status === "SCHEDULED"
+                      ? "success"
+                      : "red"
+                  }
+                >
+                  {post.status}
                 </Badge>
               </div>
             </div>
           </div>
+
+          {isNotificationMode && (
+            <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
+              <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <p className="text-[11px] leading-relaxed">
+                This Buffer channel uses <strong>notification-based</strong>{" "}
+                publishing. Buffer will send a reminder to your mobile app — it
+                will <strong>not</strong> be marked as PUBLISHED automatically.
+              </p>
+            </div>
+          )}
 
           {/* Graphic + Caption Preview */}
           <div className="flex gap-4 rounded-lg border border-zinc-200 p-3">
@@ -202,61 +277,71 @@ export function PublishConfirmationModal({
             </div>
           </div>
 
-          {/* Visibility / Privacy & Restrictions */}
-          <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50/70 p-3">
-            {isTikTok ? (
-              <>
-                <label className="block font-semibold text-zinc-800">
-                  TikTok Visibility / Privacy Setting (Required)
-                </label>
-                <select
-                  value={privacyLevel}
-                  onChange={(e) => setPrivacyLevel(e.target.value)}
-                  disabled={controls.testMode}
-                  className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-950 disabled:bg-zinc-100"
-                >
-                  <option value="">-- Select privacy level --</option>
-                  <option value="SELF_ONLY">SELF_ONLY (Private)</option>
-                  {!controls.testMode && (
-                    <>
-                      <option value="MUTUAL_FOLLOW_FRIENDS">
-                        MUTUAL_FOLLOW_FRIENDS
-                      </option>
-                      <option value="PUBLIC_TO_EVERYONE">
-                        PUBLIC_TO_EVERYONE
-                      </option>
-                    </>
-                  )}
-                </select>
-                <label className="flex items-center gap-2 pt-1 text-[11px] text-zinc-700">
-                  <input
-                    type="checkbox"
-                    checked={disableComment}
-                    onChange={(e) => setDisableComment(e.target.checked)}
-                    className="accent-zinc-950"
-                  />
-                  Disable comments on this TikTok post
-                </label>
-              </>
-            ) : (
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-zinc-800">
-                  Visibility / Privacy
-                </span>
-                <span className="text-[11px] text-zinc-600">
-                  Public Instagram Feed (Graph API)
+          {/* Scheduling Mode */}
+          <div className="space-y-2.5 rounded-lg border border-zinc-200 bg-zinc-50/70 p-3">
+            <label className="block font-semibold text-zinc-800">
+              Buffer Scheduling Mode
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => setShareMode("addToQueue")}
+                className={`rounded-lg border px-2.5 py-2 text-[11px] font-medium transition ${
+                  shareMode === "addToQueue"
+                    ? "border-zinc-950 bg-zinc-950 text-white"
+                    : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50"
+                }`}
+              >
+                Add to Queue
+              </button>
+              <button
+                type="button"
+                onClick={() => setShareMode("customScheduled")}
+                className={`rounded-lg border px-2.5 py-2 text-[11px] font-medium transition ${
+                  shareMode === "customScheduled"
+                    ? "border-zinc-950 bg-zinc-950 text-white"
+                    : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50"
+                }`}
+              >
+                Custom Time
+              </button>
+              <button
+                type="button"
+                onClick={() => setShareMode("shareNow")}
+                className={`rounded-lg border px-2.5 py-2 text-[11px] font-medium transition ${
+                  shareMode === "shareNow"
+                    ? "border-[#C81E1E] bg-[#C81E1E] text-white"
+                    : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50"
+                }`}
+              >
+                Publish Now
+              </button>
+            </div>
+
+            {shareMode === "customScheduled" && (
+              <div className="flex items-center gap-2 pt-1">
+                <CalendarClock className="h-3.5 w-3.5 text-zinc-500" />
+                <input
+                  type="datetime-local"
+                  value={dueAt}
+                  onChange={(e) => setDueAt(e.target.value)}
+                  className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900"
+                />
+                <span className="text-[10px] text-zinc-500">
+                  Local time (converted to ISO UTC)
                 </span>
               </div>
             )}
 
-            <p className="flex items-start gap-1.5 pt-1 text-[11px] text-zinc-500">
-              <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#C81E1E]" />
-              <span>
-                {isTikTok
-                  ? "TikTok Photo API requires JPEG/WebP on a verified domain (no promotional branding) and enforces SELF_ONLY until App Audit passes."
-                  : "Instagram requires a Professional Business/Creator account, Meta App Review, and a publicly accessible HTTPS image URL."}
-              </span>
-            </p>
+            {shareMode === "shareNow" && !controls.testMode && (
+              <p className="flex items-start gap-1.5 pt-1 text-[11px] text-[#C81E1E]">
+                <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Immediate publishing will send this post to @{channel?.name}{" "}
+                  as soon as you confirm.
+                </span>
+              </p>
+            )}
           </div>
 
           {resultError && (
@@ -275,8 +360,9 @@ export function PublishConfirmationModal({
               className="mt-0.5 accent-zinc-950"
             />
             <span className="font-medium text-zinc-800">
-              I confirm this post, graphic, and privacy setting are accurate and
-              explicitly authorise submission to {platform.toUpperCase()}.
+              I confirm the graphic, caption, and Buffer schedule are accurate
+              and authorise submission to{" "}
+              {controls.testMode ? "Buffer Drafts (Test Mode)" : `@${channel?.name || platform}`}.
             </span>
           </label>
 
@@ -290,7 +376,12 @@ export function PublishConfirmationModal({
             </button>
             <button
               type="button"
-              disabled={submitting || !confirmed || (isTikTok && !privacyLevel)}
+              disabled={
+                submitting ||
+                !confirmed ||
+                !channel ||
+                (shareMode === "customScheduled" && !dueAt)
+              }
               onClick={handlePublish}
               className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-950 px-4 py-2 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-40"
             >
@@ -299,7 +390,7 @@ export function PublishConfirmationModal({
               ) : (
                 <Send className="h-3.5 w-3.5" />
               )}
-              {submitting ? "Submitting..." : `Publish to ${platform}`}
+              {buttonLabel}
             </button>
           </div>
         </div>

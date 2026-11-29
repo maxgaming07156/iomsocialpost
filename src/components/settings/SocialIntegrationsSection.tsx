@@ -235,6 +235,7 @@ export function SocialIntegrationsSection() {
     type: "error" | "success";
     message: string;
   } | null>(null);
+  const [showLegacy, setShowLegacy] = useState(false);
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
@@ -301,23 +302,30 @@ export function SocialIntegrationsSection() {
 
   return (
     <div className="mb-8 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-3">
         <div>
-          <h2 className="text-sm font-semibold tracking-tight text-zinc-950">
-            Social Integrations (Phase 5 Readiness)
-          </h2>
-          <p className="mt-0.5 text-xs text-zinc-500">
-            Server-side OAuth2 & readiness checks. Tokens are encrypted in
-            HttpOnly cookies and never stored in Google Sheets or logs.
+          <div className="flex items-center gap-2">
+            <h2 className="text-xs font-semibold tracking-tight text-zinc-700">
+              Legacy Direct OAuth (Deprecated — Replaced by Buffer)
+            </h2>
+            <Badge variant="muted">Deprecated</Badge>
+          </div>
+          <p className="mt-0.5 text-[11px] text-zinc-500">
+            Direct Meta & TikTok OAuth connections are retained only for reference. Active publishing now routes through Buffer.
           </p>
         </div>
-        <Badge variant="outline">
-          <ShieldCheck className="h-3 w-3 text-[#C81E1E]" />
-          Publishing Disabled
-        </Badge>
+        <button
+          type="button"
+          onClick={() => setShowLegacy((v) => !v)}
+          className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100"
+        >
+          {showLegacy ? "Hide Legacy OAuth" : "Show Legacy OAuth"}
+        </button>
       </div>
 
-      {oauthBanner && (
+      {!showLegacy ? null : (
+        <>
+          {oauthBanner && (
         <div
           className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-xs ${
             oauthBanner.type === "error"
@@ -356,6 +364,8 @@ export function SocialIntegrationsSection() {
             onDisconnect={handleDisconnect}
           />
         </div>
+      )}
+        </>
       )}
     </div>
   );

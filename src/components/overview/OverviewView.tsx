@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Newspaper,
@@ -13,12 +13,14 @@ import {
   Target,
   Instagram,
   Video,
+  Layers,
 } from "lucide-react";
 import { useStudio } from "@/context/StudioContext";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Modal } from "@/components/ui/Modal";
+import type { BufferConnectionStatus } from "@/lib/bufferClient";
 
 function isApprovedStatus(status: string): boolean {
   return (
@@ -31,6 +33,29 @@ function isApprovedStatus(status: string): boolean {
 export function OverviewView() {
   const { mode, stories, posts, queue, activities, settings } = useStudio();
   const [logsModalOpen, setLogsModalOpen] = useState(false);
+  const [bufferStatus, setBufferStatus] =
+    useState<BufferConnectionStatus | null>(null);
+
+  useEffect(() => {
+    fetch("/api/buffer/status", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((json) => setBufferStatus(json as BufferConnectionStatus))
+      .catch(() => {});
+  }, []);
+
+  const notificationRequiredCount = queue.filter(
+    (q) => q.status.toUpperCase() === "NOTIFICATION_REQUIRED"
+  ).length;
+  const failedQueueCount = queue.filter(
+    (q) => q.status.toUpperCase() === "FAILED"
+  ).length;
+  const nextScheduledItem = queue
+    .filter(
+      (q) =>
+        q.status.toUpperCase() === "SCHEDULED" ||
+        q.status.toUpperCase() === "NOTIFICATION_REQUIRED"
+    )
+    .sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt))[0];
 
   const draftPosts = posts.filter((p) => p.status === "DRAFT").length;
   const awaitingReview = posts.filter((p) => p.status === "NEEDS_REVIEW").length;
@@ -113,6 +138,63 @@ export function OverviewView() {
           </div>
         }
       />
+
+      {/* Buffer Publishing Status Strip */}
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-white px-4 py-3 text-xs">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-1.5 font-semibold text-zinc-950">
+            <Layers className="h-4 w-4 text-[#C81E1E]" />
+            Buffer Provider
+          </div>
+          <Badge
+            variant={
+              bufferStatus?.status === "CONNECTED"
+                ? "success"
+                : bufferStatus
+                ? "warning"
+                : "muted"
+            }
+          >
+            {bufferStatus ? bufferStatus.status : "Checking…"}
+          </Badge>
+          {bufferStatus?.instagramChannel && (
+            <span className="text-[11px] text-zinc-600">
+              IG: <strong>@{bufferStatus.instagramChannel.name}</strong> (
+              {bufferStatus.instagramChannel.supportedSchedulingType})
+            </span>
+          )}
+          {bufferStatus?.tiktokChannel && (
+            <span className="text-[11px] text-zinc-600">
+              TikTok: <strong>@{bufferStatus.tiktokChannel.name}</strong> (
+              {bufferStatus.tiktokChannel.supportedSchedulingType})
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-600">
+          {notificationRequiredCount > 0 && (
+            <Badge variant="warning">
+              {notificationRequiredCount} Mobile Notification(s)
+            </Badge>
+          )}
+          {failedQueueCount > 0 && (
+            <Badge variant="red">{failedQueueCount} Failed</Badge>
+          )}
+          <span>
+            Next:{" "}
+            <strong className="font-mono text-zinc-900">
+              {nextScheduledItem?.scheduledAt
+                ? nextScheduledItem.scheduledAt.slice(0, 16).replace("T", " ")
+                : "None"}
+            </strong>
+          </span>
+          <Link
+            href="/settings"
+            className="font-medium text-zinc-900 underline decoration-zinc-300 underline-offset-2 hover:decoration-zinc-900"
+          >
+            Buffer Settings
+          </Link>
+        </div>
+      </div>
 
       {/* KPI Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">

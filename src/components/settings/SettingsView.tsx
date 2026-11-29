@@ -15,6 +15,7 @@ import { useStudio } from "@/context/StudioContext";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
+import { BufferIntegrationSection } from "@/components/settings/BufferIntegrationSection";
 import { SocialIntegrationsSection } from "@/components/settings/SocialIntegrationsSection";
 import { PublishingControlsSection } from "@/components/settings/PublishingControlsSection";
 
@@ -72,11 +73,14 @@ export function SettingsView() {
         </div>
       </div>
 
-      {/* Social Integrations (Phase 5) */}
-      <SocialIntegrationsSection />
+      {/* Buffer Publishing Provider (Active) */}
+      <BufferIntegrationSection />
 
       {/* Publishing Engine Controls (Phase 6) */}
       <PublishingControlsSection />
+
+      {/* Legacy Direct OAuth (Deprecated — Replaced by Buffer) */}
+      <SocialIntegrationsSection />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* News Sources */}

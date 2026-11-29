@@ -79,7 +79,12 @@ function doPost(e) {
 
 function handleSaveGraphic_(payload) {
   var postId = String(payload.post_id || '').trim();
-  var fileName = String(payload.file_name || '').trim() || ('insidetheiom-' + postId + '.png');
+  var mimeType = String(payload.mime_type || 'image/png').trim();
+  if (mimeType !== 'image/jpeg' && mimeType !== 'image/png') {
+    mimeType = 'image/png';
+  }
+  var ext = mimeType === 'image/jpeg' ? 'jpg' : 'png';
+  var fileName = String(payload.file_name || '').trim() || ('insidetheiom-' + postId + '.' + ext);
   var base64Data = String(payload.base64_data || '').trim();
 
   if (!postId || !base64Data) {
@@ -91,7 +96,7 @@ function handleSaveGraphic_(payload) {
 
   var folder = getOrCreateStudioGraphicsFolder_();
   var bytes = Utilities.base64Decode(base64Data);
-  var blob = Utilities.newBlob(bytes, 'image/png', fileName);
+  var blob = Utilities.newBlob(bytes, mimeType, fileName);
 
   var existingFiles = folder.getFilesByName(fileName);
   while (existingFiles.hasNext()) {
@@ -410,35 +415,50 @@ function handleRecordPublishResult_(payload) {
   var jobId = String(payload.job_id || '').trim();
   var resultStatus = String(payload.status || '').trim().toUpperCase();
   var platformPostId = String(payload.platform_post_id || '').trim();
+  var bufferPostId = String(payload.buffer_post_id || platformPostId || '').trim();
   var publishedAt = String(payload.published_at || '').trim();
+  var scheduledAt = String(payload.scheduled_at || '').trim();
   var errorMessage = String(payload.error_message || '').trim().slice(0, 500);
 
-  if (!postId || (resultStatus !== 'PUBLISHED' && resultStatus !== 'FAILED')) {
+  var allowedStatuses = ['PUBLISHED', 'FAILED', 'SCHEDULED', 'NOTIFICATION_REQUIRED', 'DRAFT', 'CANCELLED'];
+  if ((!postId && !queueId) || allowedStatuses.indexOf(resultStatus) === -1) {
     return studioPostJson_({
       ok: false,
-      error: 'Valid post_id and status (PUBLISHED or FAILED) are required.'
+      error: 'Valid post_id or queue_id and status (PUBLISHED, SCHEDULED, NOTIFICATION_REQUIRED, DRAFT, CANCELLED, FAILED) are required.'
     });
   }
 
   var queueSheet = getSheet_('QUEUE');
-  var queueCols = ensureColumns_(queueSheet, ['job_id']);
+  var queueCols = ensureColumns_(queueSheet, ['job_id', 'buffer_post_id']);
   var queueRowIdx = queueId
     ? findRowIndexByValue_(queueSheet, queueCols.queue_id, queueId)
     : findRowIndexByValue_(queueSheet, queueCols.post_id, postId);
 
   if (queueRowIdx !== -1) {
     queueSheet.getRange(queueRowIdx, queueCols.status + 1).setValue(resultStatus);
-    queueSheet.getRange(queueRowIdx, queueCols.job_id + 1).setValue(jobId);
+    if (jobId) {
+      queueSheet.getRange(queueRowIdx, queueCols.job_id + 1).setValue(jobId);
+    }
+    if (bufferPostId) {
+      queueSheet.getRange(queueRowIdx, queueCols.platform_post_id + 1).setValue(platformPostId || bufferPostId);
+      queueSheet.getRange(queueRowIdx, queueCols.buffer_post_id + 1).setValue(bufferPostId);
+    }
+    if (scheduledAt && queueCols.scheduled_at !== undefined) {
+      queueSheet.getRange(queueRowIdx, queueCols.scheduled_at + 1).setValue(scheduledAt);
+    }
     if (resultStatus === 'PUBLISHED') {
       queueSheet.getRange(queueRowIdx, queueCols.published_at + 1).setValue(publishedAt || new Date());
-      queueSheet.getRange(queueRowIdx, queueCols.platform_post_id + 1).setValue(platformPostId);
       queueSheet.getRange(queueRowIdx, queueCols.error_message + 1).setValue('');
+    } else if (resultStatus === 'CANCELLED') {
+      queueSheet.getRange(queueRowIdx, queueCols.platform_post_id + 1).setValue('');
+      queueSheet.getRange(queueRowIdx, queueCols.buffer_post_id + 1).setValue('');
+      queueSheet.getRange(queueRowIdx, queueCols.error_message + 1).setValue(errorMessage);
     } else {
       queueSheet.getRange(queueRowIdx, queueCols.error_message + 1).setValue(errorMessage);
     }
   }
 
-  if (resultStatus === 'PUBLISHED') {
+  if (resultStatus === 'PUBLISHED' && postId) {
     var postsSheet = getSheet_('SOCIAL_POSTS');
     var postsCols = ensureColumns_(postsSheet, ['supporting_text', 'rejection_reason', 'updated_at']);
     var postRowIdx = findRowIndexByValue_(postsSheet, postsCols.post_id, postId);
@@ -446,19 +466,29 @@ function handleRecordPublishResult_(payload) {
       postsSheet.getRange(postRowIdx, postsCols.status + 1).setValue('PUBLISHED');
       postsSheet.getRange(postRowIdx, postsCols.updated_at + 1).setValue(new Date());
     }
+  } else if (resultStatus === 'SCHEDULED' && postId) {
+    var postsSheetSched = getSheet_('SOCIAL_POSTS');
+    var postsColsSched = ensureColumns_(postsSheetSched, ['supporting_text', 'rejection_reason', 'updated_at']);
+    var postRowIdxSched = findRowIndexByValue_(postsSheetSched, postsColsSched.post_id, postId);
+    if (postRowIdxSched !== -1) {
+      postsSheetSched.getRange(postRowIdxSched, postsColsSched.status + 1).setValue('SCHEDULED');
+      postsSheetSched.getRange(postRowIdxSched, postsColsSched.updated_at + 1).setValue(new Date());
+    }
   }
 
   log_(
-    resultStatus === 'PUBLISHED' ? 'INFO' : 'ERROR',
+    resultStatus === 'FAILED' ? 'ERROR' : 'INFO',
     'PUBLISH',
-    'Job ' + jobId + ' for post ' + postId + ' -> ' + resultStatus,
-    resultStatus === 'PUBLISHED' ? platformPostId : errorMessage
+    'Job ' + jobId + ' for post ' + (postId || queueId) + ' -> ' + resultStatus,
+    bufferPostId || errorMessage
   );
 
   return studioPostJson_({
     ok: true,
     post_id: postId,
+    queue_id: queueId,
     job_id: jobId,
+    buffer_post_id: bufferPostId,
     status: resultStatus
   });
 }

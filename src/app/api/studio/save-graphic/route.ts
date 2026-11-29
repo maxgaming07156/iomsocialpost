@@ -1,5 +1,14 @@
+/**
+ * POST /api/studio/save-graphic
+ *
+ * Uploads a branded 1080×1350 PNG/JPEG directly to Google Drive
+ * using a Service Account (no Apps Script DriveApp needed).
+ * Also records the graphic_url in SOCIAL_POSTS via Apps Script.
+ */
+
 import { NextRequest, NextResponse } from "next/server";
-import { isBackendConfigured } from "@/lib/appsScriptClient";
+import { uploadGraphicToDrive } from "@/lib/driveUploader";
+import { isBackendConfigured, postToAppsScript } from "@/lib/appsScriptClient";
 
 export const dynamic = "force-dynamic";
 
@@ -11,17 +20,6 @@ function getPublicOrigin(req: NextRequest): string {
 }
 
 export async function POST(req: NextRequest) {
-  if (!isBackendConfigured()) {
-    return NextResponse.json(
-      {
-        ok: false,
-        configured: false,
-        error: "Backend credentials are not configured.",
-      },
-      { status: 400 }
-    );
-  }
-
   let body: { postId?: string; fileName?: string; pngDataUrl?: string };
   try {
     body = await req.json();
@@ -49,89 +47,53 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const mimeType = isJpeg ? "image/jpeg" : "image/png";
+  const mimeType: "image/png" | "image/jpeg" = isJpeg
+    ? "image/jpeg"
+    : "image/png";
   const ext = isJpeg ? "jpg" : "png";
   const base64Data = dataUrl.replace(/^data:image\/(?:png|jpeg);base64,/, "");
-  const baseUrl = process.env.APPS_SCRIPT_URL!.trim();
-  const secret = process.env.APPS_SCRIPT_SECRET!.trim();
+  const origin = getPublicOrigin(req);
+  const resolvedFileName =
+    fileName || `insidetheiom-${postId}.${ext}`;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
+  // ── Step 1: Upload to Google Drive via Service Account ───────────────────
+  const uploadResult = await uploadGraphicToDrive({
+    base64Data,
+    mimeType,
+    fileName: resolvedFileName,
+    postId,
+    origin,
+  });
 
-  try {
-    const response = await fetch(baseUrl, {
-      method: "POST",
-      redirect: "follow",
-      signal: controller.signal,
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        secret,
-        action: "save_graphic",
-        post_id: postId,
-        file_name: fileName || `insidetheiom-${postId}.${ext}`,
-        mime_type: mimeType,
-        base64_data: base64Data,
-      }),
-    });
-
-    const rawText = await response.text();
-    let json: {
-      ok?: boolean;
-      graphic_url?: string;
-      file_id?: string;
-      error?: string;
-    };
-    try {
-      json = JSON.parse(rawText);
-    } catch {
-      const looksLikeHtml = rawText.trimStart().startsWith("<");
-      return NextResponse.json(
-        {
-          ok: false,
-          error: looksLikeHtml
-            ? "Apps Script doPost is not deployed yet or returned HTML. Add StudioGraphicsApi.gs and deploy a New version."
-            : "Apps Script returned invalid JSON.",
-        },
-        { status: 502 }
-      );
-    }
-
-    if (!json.ok) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: json.error || "Apps Script failed to save graphic.",
-        },
-        { status: 502 }
-      );
-    }
-
-    const origin = getPublicOrigin(req);
-    const publicMediaUrl = json.file_id
-      ? `${origin}/api/studio/media/${json.file_id}.${ext}`
-      : json.graphic_url;
-
-    return NextResponse.json({
-      ok: true,
-      postId,
-      fileId: json.file_id,
-      graphicUrl: publicMediaUrl,
-      driveUrl: json.graphic_url,
-    });
-  } catch (err) {
-    const timedOut = err instanceof Error && err.name === "AbortError";
+  if (!uploadResult.ok) {
     return NextResponse.json(
-      {
-        ok: false,
-        error: timedOut
-          ? "Request timed out while saving graphic to Google Drive."
-          : "Network error while saving graphic to Apps Script.",
-      },
+      { ok: false, error: uploadResult.error },
       { status: 502 }
     );
-  } finally {
-    clearTimeout(timer);
   }
+
+  const { fileId, driveUrl, publicUrl } = uploadResult;
+
+  // ── Step 2: Record graphic_url in SOCIAL_POSTS via Apps Script ───────────
+  // This is best-effort — the Drive upload already succeeded.
+  if (isBackendConfigured()) {
+    try {
+      await postToAppsScript("update_post_graphic", {
+        post_id: postId,
+        graphic_url: driveUrl,
+        public_url: publicUrl,
+      });
+    } catch (err) {
+      // Non-fatal: Drive upload succeeded; Sheets update can be retried.
+      console.warn("[save-graphic] Sheets update failed (non-fatal):", err);
+    }
+  }
+
+  return NextResponse.json({
+    ok: true,
+    postId,
+    fileId,
+    graphicUrl: publicUrl,
+    driveUrl,
+  });
 }

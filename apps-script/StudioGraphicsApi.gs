@@ -47,6 +47,8 @@ function doPost(e) {
     switch (action) {
       case 'save_graphic':
         return handleSaveGraphic_(payload);
+      case 'update_post_graphic':
+        return handleUpdatePostGraphic_(payload);
       case 'update_post':
         return handleUpdatePost_(payload);
       case 'upsert_post_for_article':
@@ -144,6 +146,38 @@ function handleSaveGraphic_(payload) {
     post_id: postId,
     graphic_url: graphicUrl,
     file_id: file.getId()
+  });
+}
+
+function handleUpdatePostGraphic_(payload) {
+  var postId = String(payload.post_id || '').trim();
+  var graphicUrl = String(payload.graphic_url || '').trim();
+  if (!postId || !graphicUrl) {
+    return studioPostJson_({
+      ok: false,
+      error: 'post_id and graphic_url are required.'
+    });
+  }
+
+  var sheet = getSheet_('SOCIAL_POSTS');
+  var colMap = ensureColumns_(sheet, ['supporting_text', 'rejection_reason', 'updated_at']);
+  var rowIdx = findRowIndexByValue_(sheet, colMap.post_id, postId);
+
+  if (rowIdx === -1) {
+    return studioPostJson_({
+      ok: false,
+      error: 'Post ID not found in SOCIAL_POSTS: ' + postId
+    });
+  }
+
+  sheet.getRange(rowIdx, colMap.graphic_url + 1).setValue(graphicUrl);
+  sheet.getRange(rowIdx, colMap.updated_at + 1).setValue(new Date());
+  log_('INFO', 'GRAPHICS', 'Updated graphic_url for post ' + postId, graphicUrl);
+
+  return studioPostJson_({
+    ok: true,
+    post_id: postId,
+    graphic_url: graphicUrl
   });
 }
 

@@ -129,7 +129,7 @@ export function getContextualFallbackQuery(
     }
   }
   return {
-    query: "Isle of Man Douglas harbour landscape",
+    query: "Douglas Isle of Man",
     label: "Isle of Man Context",
   };
 }

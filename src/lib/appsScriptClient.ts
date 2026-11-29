@@ -10,7 +10,8 @@ export type AppsScriptAction =
   | "logs"
   | "analytics_snapshots"
   | "automation_state"
-  | "content_insights";
+  | "content_insights"
+  | "newsroom_intelligence";
 
 const ALLOWED_ACTIONS = new Set<AppsScriptAction>([
   "all",
@@ -25,6 +26,7 @@ const ALLOWED_ACTIONS = new Set<AppsScriptAction>([
   "analytics_snapshots",
   "automation_state",
   "content_insights",
+  "newsroom_intelligence",
 ]);
 
 export interface AppsScriptResult<T = unknown> {

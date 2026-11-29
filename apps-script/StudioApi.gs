@@ -115,6 +115,19 @@ function doGet(e) {
           data: readSheetRecordsSafe_('CONTENT_INSIGHTS')
         });
 
+      case 'newsroom_intelligence':
+        return studioJsonResponse_({
+          ok: true,
+          data: {
+            story_groups: readSheetRecordsSafe_('STORY_GROUPS'),
+            story_developments: readSheetRecordsSafe_('STORY_DEVELOPMENTS'),
+            trend_insights: readSheetRecordsSafe_('TREND_INSIGHTS'),
+            events: readSheetRecordsSafe_('EVENTS'),
+            source_monitoring: readSheetRecordsSafe_('SOURCE_MONITORING'),
+            story_opportunities: readSheetRecordsSafe_('STORY_OPPORTUNITIES')
+          }
+        });
+
       case 'all':
         return studioJsonResponse_({
           ok: true,

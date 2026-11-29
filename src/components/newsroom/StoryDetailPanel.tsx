@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Check,
@@ -10,13 +10,17 @@ import {
   Calendar,
   ExternalLink,
   Send,
+  Search,
+  Loader2,
 } from "lucide-react";
 import { NewsStory, SocialPost } from "@/types/studio";
+import { StoryGroup, StoryResearchBrief } from "@/types/newsroom";
 import { Badge } from "@/components/ui/Badge";
 
 interface StoryDetailPanelProps {
   story: NewsStory | null;
   linkedPosts: SocialPost[];
+  storyGroup?: StoryGroup | null;
   mode: "demo" | "live";
   onClose: () => void;
   onApprove: (id: string) => void;
@@ -26,11 +30,41 @@ interface StoryDetailPanelProps {
 export function StoryDetailPanel({
   story,
   linkedPosts,
+  storyGroup,
   mode,
   onClose,
   onApprove,
   onReject,
 }: StoryDetailPanelProps) {
+  const [researchLoading, setResearchLoading] = useState(false);
+  const [researchBrief, setResearchBrief] = useState<StoryResearchBrief | null>(
+    null
+  );
+
+  useEffect(() => {
+    setResearchBrief(null);
+  }, [story?.id]);
+
+  const handleRunResearch = async () => {
+    if (!story) return;
+    setResearchLoading(true);
+    try {
+      const res = await fetch("/api/newsroom/intelligence", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "research_story", story }),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        brief?: StoryResearchBrief;
+      };
+      if (json.ok && json.brief) {
+        setResearchBrief(json.brief);
+      }
+    } finally {
+      setResearchLoading(false);
+    }
+  };
   if (!story) {
     return (
       <div className="hidden rounded-xl border border-dashed border-zinc-300 bg-white p-6 text-center lg:block">
@@ -204,6 +238,66 @@ export function StoryDetailPanel({
                   </Badge>
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+
+        {/* AI News Research Assistant */}
+        <div className="rounded-lg border border-zinc-200 bg-zinc-950 p-3 text-xs text-zinc-200">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-semibold text-white">
+              <Search className="h-3.5 w-3.5 text-[#C81E1E]" />
+              AI News Research Assistant
+            </div>
+            <button
+              type="button"
+              onClick={handleRunResearch}
+              disabled={researchLoading}
+              className="inline-flex items-center gap-1 rounded bg-white px-2 py-1 text-[10px] font-semibold text-zinc-950 hover:bg-zinc-200 disabled:opacity-50"
+            >
+              {researchLoading ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Sparkles className="h-3 w-3 text-[#C81E1E]" />
+              )}
+              {researchBrief ? "Refresh Brief" : "Research Story"}
+            </button>
+          </div>
+          {storyGroup && storyGroup.publisherCount > 1 && (
+            <p className="mt-1.5 text-[10px] text-amber-300">
+              Grouped Event ({storyGroup.developmentStatus}): covered by{" "}
+              {storyGroup.publishers.join(", ")}
+            </p>
+          )}
+          {researchBrief && (
+            <div className="mt-2.5 space-y-1.5 border-t border-zinc-800 pt-2.5 text-[11px]">
+              <p>
+                <strong className="text-white">Confirmed:</strong>{" "}
+                {researchBrief.whatIsConfirmed}
+              </p>
+              <p>
+                <strong className="text-white">Unclear / Missing:</strong>{" "}
+                {researchBrief.whatIsUnclear}
+              </p>
+              <p>
+                <strong className="text-white">What Changed:</strong>{" "}
+                {researchBrief.whatChanged}
+              </p>
+              <p>
+                <strong className="text-white">Local Impact:</strong>{" "}
+                {researchBrief.localImpact}
+              </p>
+              <div>
+                <strong className="text-white">Next Questions:</strong>
+                <ul className="mt-0.5 list-disc pl-4 text-zinc-300">
+                  {researchBrief.nextQuestions.map((q, i) => (
+                    <li key={i}>{q}</li>
+                  ))}
+                </ul>
+              </div>
+              <p className="text-[10px] text-zinc-400">
+                Source: {researchBrief.provider} · {researchBrief.missingInfoNote}
+              </p>
             </div>
           )}
         </div>

@@ -73,6 +73,8 @@ function doPost(e) {
         return handleReleaseAutomationLock_(payload);
       case 'save_content_insight':
         return handleSaveContentInsight_(payload);
+      case 'save_newsroom_intelligence':
+        return handleSaveNewsroomIntelligence_(payload);
       default:
         return studioPostJson_({
           ok: false,
@@ -871,6 +873,131 @@ function handleSaveContentInsight_(payload) {
     var ctx = getOrCreateSheetWithHeaders_('CONTENT_INSIGHTS', headers);
     upsertRowById_(ctx.sheet, ctx.colMap, 'insight_id', insightId, headers, insight);
     return studioPostJson_({ ok: true, insight_id: insightId });
+  } finally {
+    scriptLock.releaseLock();
+  }
+}
+
+/* =====================================================
+   8. PHASE 10 — NEWSROOM INTELLIGENCE STORAGE
+===================================================== */
+
+function handleSaveNewsroomIntelligence_(payload) {
+  var scriptLock = LockService.getScriptLock();
+  scriptLock.waitLock(15000);
+  try {
+    var nowIso = new Date().toISOString();
+
+    var groups = Array.isArray(payload.groups) ? payload.groups : [];
+    if (groups.length > 0) {
+      var gHeaders = ['group_id', 'main_headline', 'category', 'development_status', 'publisher_count', 'publishers_json', 'story_ids_json', 'latest_update_at'];
+      var gCtx = getOrCreateSheetWithHeaders_('STORY_GROUPS', gHeaders);
+      var dHeaders = ['development_id', 'group_id', 'source', 'headline', 'change_note', 'recorded_at'];
+      var dCtx = getOrCreateSheetWithHeaders_('STORY_DEVELOPMENTS', dHeaders);
+
+      groups.forEach(function(g) {
+        if (!g.groupId) return;
+        upsertRowById_(gCtx.sheet, gCtx.colMap, 'group_id', g.groupId, gHeaders, {
+          group_id: g.groupId,
+          main_headline: g.mainHeadline || '',
+          category: g.category || '',
+          development_status: g.developmentStatus || 'NEW',
+          publisher_count: g.publisherCount || 1,
+          publishers_json: JSON.stringify(g.publishers || []),
+          story_ids_json: JSON.stringify(g.storyIds || []),
+          latest_update_at: g.latestUpdateAt || nowIso
+        });
+        if (Array.isArray(g.timeline)) {
+          g.timeline.forEach(function(t, idx) {
+            var devId = g.groupId + '_' + idx;
+            upsertRowById_(dCtx.sheet, dCtx.colMap, 'development_id', devId, dHeaders, {
+              development_id: devId,
+              group_id: g.groupId,
+              source: t.source || '',
+              headline: t.headline || '',
+              change_note: t.changeNote || '',
+              recorded_at: t.date || nowIso
+            });
+          });
+        }
+      });
+    }
+
+    var trends = Array.isArray(payload.trends) ? payload.trends : [];
+    if (trends.length > 0) {
+      var tHeaders = ['trend_id', 'topic', 'area', 'why_gaining_attention', 'article_count', 'publisher_count', 'confidence', 'date_range', 'updated_at'];
+      var tCtx = getOrCreateSheetWithHeaders_('TREND_INSIGHTS', tHeaders);
+      trends.forEach(function(t) {
+        if (!t.id) return;
+        upsertRowById_(tCtx.sheet, tCtx.colMap, 'trend_id', t.id, tHeaders, {
+          trend_id: t.id,
+          topic: t.topic || '',
+          area: t.area || '',
+          why_gaining_attention: t.whyGainingAttention || '',
+          article_count: t.articleCount || 0,
+          publisher_count: t.publisherCount || 0,
+          confidence: t.confidence || 'low',
+          date_range: t.dateRange || '',
+          updated_at: nowIso
+        });
+      });
+    }
+
+    var events = Array.isArray(payload.events) ? payload.events : [];
+    if (events.length > 0) {
+      var eHeaders = ['event_id', 'name', 'date_time', 'location', 'source', 'source_url', 'confirmed', 'last_verified_at'];
+      var eCtx = getOrCreateSheetWithHeaders_('EVENTS', eHeaders);
+      events.forEach(function(ev) {
+        if (!ev.id) return;
+        upsertRowById_(eCtx.sheet, eCtx.colMap, 'event_id', ev.id, eHeaders, {
+          event_id: ev.id,
+          name: ev.name || '',
+          date_time: ev.dateTime || '',
+          location: ev.location || '',
+          source: ev.source || '',
+          source_url: ev.sourceUrl || '',
+          confirmed: Boolean(ev.confirmed),
+          last_verified_at: ev.lastVerifiedAt || nowIso
+        });
+      });
+    }
+
+    var sources = Array.isArray(payload.sources) ? payload.sources : [];
+    if (sources.length > 0) {
+      var sHeaders = ['source_id', 'name', 'feed_url', 'enabled', 'last_successful_check', 'articles_discovered_count', 'error_status'];
+      var sCtx = getOrCreateSheetWithHeaders_('SOURCE_MONITORING', sHeaders);
+      sources.forEach(function(s) {
+        if (!s.id) return;
+        upsertRowById_(sCtx.sheet, sCtx.colMap, 'source_id', s.id, sHeaders, {
+          source_id: s.id,
+          name: s.name || '',
+          feed_url: s.feedUrl || '',
+          enabled: Boolean(s.enabled),
+          last_successful_check: s.lastSuccessfulCheck || '',
+          articles_discovered_count: s.articlesDiscoveredCount || 0,
+          error_status: s.errorStatus || ''
+        });
+      });
+    }
+
+    var opportunities = Array.isArray(payload.opportunities) ? payload.opportunities : [];
+    if (opportunities.length > 0) {
+      var oHeaders = ['opportunity_id', 'angle', 'why_it_matters', 'priority', 'supporting_evidence', 'updated_at'];
+      var oCtx = getOrCreateSheetWithHeaders_('STORY_OPPORTUNITIES', oHeaders);
+      opportunities.forEach(function(o) {
+        if (!o.id) return;
+        upsertRowById_(oCtx.sheet, oCtx.colMap, 'opportunity_id', o.id, oHeaders, {
+          opportunity_id: o.id,
+          angle: o.angle || '',
+          why_it_matters: o.whyItMatters || '',
+          priority: o.priority || 'medium',
+          supporting_evidence: o.supportingEvidence || '',
+          updated_at: nowIso
+        });
+      });
+    }
+
+    return studioPostJson_({ ok: true });
   } finally {
     scriptLock.releaseLock();
   }

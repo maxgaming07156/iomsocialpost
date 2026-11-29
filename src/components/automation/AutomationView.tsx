@@ -12,10 +12,12 @@ import {
   Search,
   CalendarClock,
   Sliders,
+  FlaskConical,
 } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
+import { E2ETestModal } from "@/components/automation/E2ETestModal";
 import { useStudio } from "@/context/StudioContext";
 import type {
   AutomationConfig,
@@ -65,6 +67,7 @@ export function AutomationView() {
 
   const [logSearch, setLogSearch] = useState("");
   const [logStatusFilter, setLogStatusFilter] = useState("all");
+  const [e2eOpen, setE2eOpen] = useState(false);
 
   const loadAutomation = useCallback(async () => {
     setLoading(true);
@@ -230,6 +233,14 @@ export function AutomationView() {
             >
               <Power className="h-3.5 w-3.5" />
               Master Automation: {config.masterEnabled ? "ON" : "OFF"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setE2eOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#C81E1E] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-red-700"
+            >
+              <FlaskConical className="h-3.5 w-3.5" />
+              Run Full Automation Test
             </button>
             <button
               type="button"
@@ -676,6 +687,8 @@ export function AutomationView() {
           </table>
         </div>
       </Card>
+
+      <E2ETestModal open={e2eOpen} onClose={() => setE2eOpen(false)} />
     </div>
   );
 }

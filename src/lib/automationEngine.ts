@@ -491,6 +491,7 @@ export async function runAutomation(
         if (shouldRun(k)) updateJobState(k, { status: "running", lastError: null });
       }
 
+      let prepError: string | null = null;
       const storiesWithPosts = new Set(existingPosts.map((p) => p.storyId));
       const candidateStories = existingNews
         .filter((s) => s.relevanceScore >= cfg.rules.relevanceThreshold)
@@ -548,9 +549,8 @@ export async function runAutomation(
                 draftsGenerated++;
                 graphicsGenerated++;
               } else {
-                errors.push(
-                  `Failed saving ${plat} NEEDS_REVIEW draft for ${story.id}: ${upsertRes.error}`
-                );
+                prepError = `Failed saving ${plat} NEEDS_REVIEW draft for ${story.id}: ${upsertRes.error}`;
+                errors.push(prepError);
               }
             }
           } else {
@@ -570,8 +570,9 @@ export async function runAutomation(
       ] as AutomationJobKey[]) {
         if (shouldRun(k)) {
           updateJobState(k, {
-            status: errors.length > 0 && draftsGenerated === 0 ? "error" : "success",
+            status: prepError ? "error" : "success",
             lastRunAt: doneAt,
+            lastError: prepError,
           });
         }
       }
@@ -584,6 +585,7 @@ export async function runAutomation(
     if (shouldRun("queue_management")) {
       updateJobState("queue_management", { status: "running", lastError: null });
 
+      let queueError: string | null = null;
       const controls = await readPublishingControls();
       const queuedPostIds = new Set(existingQueue.map((q) => q.postId));
       const approvedUnqueued: SocialPost[] = existingPosts.filter(
@@ -597,7 +599,8 @@ export async function runAutomation(
       if (approvedUnqueued.length > 0 && isBufferConfigured()) {
         const bufferStatus = await getBufferConnectionStatus();
         if (!bufferStatus.ok) {
-          errors.push(bufferStatus.error || "Buffer connection unavailable.");
+          queueError = bufferStatus.error || "Buffer connection unavailable.";
+          errors.push(queueError);
         } else {
           const existingScheduledIso = existingQueue
             .map((q) => q.scheduledAt)
@@ -679,19 +682,21 @@ export async function runAutomation(
                   });
                 }
               } else {
-                errors.push(`Buffer rejected post ${post.id}: ${created.error}`);
+                queueError = `Buffer rejected post ${post.id}: ${created.error}`;
+                errors.push(queueError);
               }
             } catch (bufErr) {
-              errors.push(`Buffer retry exhausted for ${post.id}: ${String(bufErr)}`);
+              queueError = `Buffer retry exhausted for ${post.id}: ${String(bufErr)}`;
+              errors.push(queueError);
             }
           }
         }
       }
 
       updateJobState("queue_management", {
-        status: errors.length > 0 && postsScheduled === 0 ? "error" : "success",
+        status: queueError ? "error" : "success",
         lastRunAt: new Date().toISOString(),
-        lastError: errors[0] ?? null,
+        lastError: queueError,
       });
       detailsParts.push(`Queue: ${postsScheduled} approved post(s) scheduled.`);
     }

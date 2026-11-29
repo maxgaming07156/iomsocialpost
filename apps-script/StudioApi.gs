@@ -207,10 +207,36 @@ function readSheetRecords_(tabKey) {
 function readSheetRecordsSafe_(sheetName) {
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    if (!ss.getSheetByName(sheetName)) {
+    var sheet = ss.getSheetByName(sheetName);
+    if (!sheet) {
       return [];
     }
-    return readSheetRecords_(sheetName);
+    var lastRow = sheet.getLastRow();
+    var lastCol = sheet.getLastColumn();
+    if (lastRow < 2 || lastCol < 1) {
+      return [];
+    }
+    var values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+    var headers = values[0].map(function(header) {
+      return String(header || '').trim();
+    });
+    var records = [];
+    for (var r = 1; r < values.length; r++) {
+      var row = values[r];
+      var isEmptyRow = row.every(function(cell) {
+        return cell === '' || cell === null || cell === undefined;
+      });
+      if (isEmptyRow) continue;
+      var record = {};
+      for (var c = 0; c < headers.length; c++) {
+        var key = headers[c];
+        if (!key) continue;
+        var val = row[c];
+        record[key] = val instanceof Date ? val.toISOString() : val;
+      }
+      records.push(record);
+    }
+    return records;
   } catch (e) {
     return [];
   }

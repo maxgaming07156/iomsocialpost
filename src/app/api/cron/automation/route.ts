@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { runAutomation } from "@/lib/automationEngine";
+import { handleIntelligenceAction } from "@/lib/contentIntelligenceService";
 
 export const dynamic = "force-dynamic";
 
@@ -35,8 +36,18 @@ export async function GET(req: NextRequest) {
     publicOrigin,
   });
 
+  // Automatically generate & persist weekly strategy report on Sundays
+  let weeklyReportGenerated = false;
+  if (new Date().getUTCDay() === 0 && log.status !== "skipped") {
+    const weekly = await handleIntelligenceAction({
+      action: "generate_weekly_report",
+    });
+    weeklyReportGenerated = weekly.ok;
+  }
+
   return NextResponse.json({
     ok: log.status !== "error",
     log,
+    weeklyReportGenerated,
   });
 }

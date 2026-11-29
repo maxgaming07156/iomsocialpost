@@ -5,13 +5,12 @@ import {
 } from "@/lib/appsScriptClient";
 import { getAnalyticsReport } from "@/lib/analyticsService";
 import {
-  acquireJobLock,
-  acquireStoryLock,
-  appendAutomationLog,
-  getAutomationConfig,
-  releaseJobLock,
-  releaseStoryLock,
-  updateJobState,
+  acquirePersistentLock,
+  appendAutomationLogPersistent,
+  loadAutomationStatePersistent,
+  releasePersistentLock,
+  saveAutomationConfigPersistent,
+  upsertAutomationJobPersistent,
 } from "@/lib/automationStore";
 import {
   createBufferPost,
@@ -306,9 +305,18 @@ export async function runAutomation(
   target: AutomationJobKey | "all_pipeline",
   options: { manual?: boolean; publicOrigin?: string } = {}
 ): Promise<AutomationRunLog> {
-  const cfg = getAutomationConfig();
+  const loadedState = await loadAutomationStatePersistent();
+  const cfg = loadedState.config;
   const startedAt = new Date().toISOString();
-  const lockKey = target === "all_pipeline" ? "all_pipeline" : target;
+  const executionId = `exec_${Date.now()}`;
+  const lockKey = `lock_${target === "all_pipeline" ? "all_pipeline" : target}`;
+
+  const updateJobState = (
+    key: AutomationJobKey,
+    patch: Partial<(typeof cfg.jobs)[number]>
+  ) => {
+    cfg.jobs = cfg.jobs.map((j) => (j.key === key ? { ...j, ...patch } : j));
+  };
 
   if (!options.manual && !cfg.masterEnabled) {
     const skipped: AutomationRunLog = {
@@ -326,11 +334,12 @@ export async function runAutomation(
       errors: [],
       details: "Skipped: Master automation switch is OFF.",
     };
-    appendAutomationLog(skipped);
+    await appendAutomationLogPersistent(skipped);
     return skipped;
   }
 
-  if (!acquireJobLock(lockKey)) {
+  const locked = await acquirePersistentLock(lockKey, executionId, 600000);
+  if (!locked) {
     const overlapLog: AutomationRunLog = {
       id: `run_${Date.now()}`,
       automationKey: target,
@@ -343,12 +352,23 @@ export async function runAutomation(
       imagesSelected: 0,
       graphicsGenerated: 0,
       postsScheduled: 0,
-      errors: ["Overlapping execution prevented by active lock."],
+      errors: ["Overlapping execution prevented by persistent Google Sheets lock."],
       details: "Another run for this automation is already in progress.",
     };
-    appendAutomationLog(overlapLog);
+    await appendAutomationLogPersistent(overlapLog);
     return overlapLog;
   }
+
+  await upsertAutomationJobPersistent({
+    job_id: executionId,
+    job_type: target,
+    related_id: options.manual ? "manual" : "cron",
+    job_status: "RUNNING",
+    execution_attempt: 1,
+    created_at: startedAt,
+    updated_at: startedAt,
+    last_error: "",
+  });
 
   const errors: string[] = [];
   let storiesDiscovered = 0;
@@ -478,7 +498,8 @@ export async function runAutomation(
         .slice(0, cfg.rules.dailyPostLimit);
 
       for (const story of candidateStories) {
-        if (!acquireStoryLock(story.id)) continue;
+        const storyLockKey = `lock_story_${story.id}`;
+        if (!(await acquirePersistentLock(storyLockKey, executionId, 300000))) continue;
         try {
           const copy = buildEditorialCaptions(story);
 
@@ -536,7 +557,7 @@ export async function runAutomation(
             draftsGenerated += cfg.schedule.platforms.length;
           }
         } finally {
-          releaseStoryLock(story.id);
+          await releasePersistentLock(`lock_story_${story.id}`);
         }
       }
 
@@ -715,7 +736,18 @@ export async function runAutomation(
       errors,
       details: detailsParts.join(" ") || "Completed.",
     };
-    appendAutomationLog(log);
+    await saveAutomationConfigPersistent(cfg);
+    await upsertAutomationJobPersistent({
+      job_id: executionId,
+      job_type: target,
+      related_id: options.manual ? "manual" : "cron",
+      job_status: log.status === "error" ? "FAILED" : "COMPLETED",
+      execution_attempt: 1,
+      created_at: startedAt,
+      updated_at: log.completedAt,
+      last_error: errors[0] ?? "",
+    });
+    await appendAutomationLogPersistent(log);
     return log;
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Unexpected automation error.";
@@ -735,9 +767,19 @@ export async function runAutomation(
       errors,
       details: msg,
     };
-    appendAutomationLog(failLog);
+    await upsertAutomationJobPersistent({
+      job_id: executionId,
+      job_type: target,
+      related_id: options.manual ? "manual" : "cron",
+      job_status: "FAILED",
+      execution_attempt: 1,
+      created_at: startedAt,
+      updated_at: failLog.completedAt,
+      last_error: msg,
+    });
+    await appendAutomationLogPersistent(failLog);
     return failLog;
   } finally {
-    releaseJobLock(lockKey);
+    await releasePersistentLock(lockKey);
   }
 }

@@ -4,9 +4,8 @@ import {
   runAutomation,
 } from "@/lib/automationEngine";
 import {
-  getAutomationConfig,
-  getAutomationLogs,
-  updateAutomationConfig,
+  loadAutomationStatePersistent,
+  saveAutomationConfigPersistent,
 } from "@/lib/automationStore";
 import { getAnalyticsReport } from "@/lib/analyticsService";
 import {
@@ -23,8 +22,7 @@ export async function GET(req: NextRequest) {
     const q = sp.get("q") || "";
     const status = sp.get("status") || "all";
 
-    const config = getAutomationConfig();
-    const logs = getAutomationLogs(q, status);
+    const state = await loadAutomationStatePersistent({ query: q, status });
 
     let preferredDays: string[] = [];
     try {
@@ -39,16 +37,19 @@ export async function GET(req: NextRequest) {
     }
 
     const schedulePreview = computeNextSmartScheduleSlots(
-      config.schedule,
+      state.config.schedule,
       [],
-      Math.min(6, config.schedule.postsPerDay * 2),
+      Math.min(6, state.config.schedule.postsPerDay * 2),
       preferredDays
     );
 
     return NextResponse.json({
       ok: true,
-      config,
-      logs,
+      config: state.config,
+      logs: state.logs,
+      jobs: state.jobs,
+      persistenceMode: state.persistenceMode,
+      persistenceWarning: state.persistenceWarning,
       schedulePreview,
     });
   } catch (err) {
@@ -69,87 +70,105 @@ export async function POST(req: NextRequest) {
     };
 
     const action = body.action?.trim();
+    const current = await loadAutomationStatePersistent();
+    const config = current.config;
 
     if (action === "toggle_master") {
-      const config = updateAutomationConfig((prev) => ({
-        ...prev,
-        masterEnabled: Boolean(body.enabled),
-      }));
-      return NextResponse.json({ ok: true, config });
+      config.masterEnabled = Boolean(body.enabled);
+      const saveRes = await saveAutomationConfigPersistent(config);
+      return NextResponse.json({
+        ok: true,
+        config,
+        persistenceWarning: saveRes.warning ?? null,
+      });
     }
 
     if (action === "toggle_job" && body.key) {
-      const config = updateAutomationConfig((prev) => ({
-        ...prev,
-        jobs: prev.jobs.map((j) =>
-          j.key === body.key
-            ? {
-                ...j,
-                enabled: Boolean(body.enabled),
-                status: Boolean(body.enabled) ? "idle" : "paused",
-              }
-            : j
-        ),
-      }));
-      return NextResponse.json({ ok: true, config });
+      config.jobs = config.jobs.map((j) =>
+        j.key === body.key
+          ? {
+              ...j,
+              enabled: Boolean(body.enabled),
+              status: Boolean(body.enabled) ? "idle" : "paused",
+            }
+          : j
+      );
+      const saveRes = await saveAutomationConfigPersistent(config);
+      return NextResponse.json({
+        ok: true,
+        config,
+        persistenceWarning: saveRes.warning ?? null,
+      });
     }
 
     if (action === "update_schedule" && body.schedule) {
-      const config = updateAutomationConfig((prev) => ({
-        ...prev,
-        schedule: {
-          ...prev.schedule,
-          ...body.schedule,
-          timezone: "Europe/Isle_of_Man",
-          postsPerDay: Math.max(
-            1,
-            Math.min(10, Number(body.schedule?.postsPerDay ?? prev.schedule.postsPerDay))
-          ),
-          maxScheduledPerDay: Math.max(
-            1,
-            Math.min(
-              12,
-              Number(body.schedule?.maxScheduledPerDay ?? prev.schedule.maxScheduledPerDay)
+      config.schedule = {
+        ...config.schedule,
+        ...body.schedule,
+        timezone: "Europe/Isle_of_Man",
+        postsPerDay: Math.max(
+          1,
+          Math.min(
+            10,
+            Number(body.schedule?.postsPerDay ?? config.schedule.postsPerDay)
+          )
+        ),
+        maxScheduledPerDay: Math.max(
+          1,
+          Math.min(
+            12,
+            Number(
+              body.schedule?.maxScheduledPerDay ??
+                config.schedule.maxScheduledPerDay
             )
-          ),
-          minHoursBetweenPosts: Math.max(
-            1,
-            Math.min(
-              24,
-              Number(
-                body.schedule?.minHoursBetweenPosts ??
-                  prev.schedule.minHoursBetweenPosts
-              )
+          )
+        ),
+        minHoursBetweenPosts: Math.max(
+          1,
+          Math.min(
+            24,
+            Number(
+              body.schedule?.minHoursBetweenPosts ??
+                config.schedule.minHoursBetweenPosts
             )
-          ),
-        },
-      }));
-      return NextResponse.json({ ok: true, config });
+          )
+        ),
+      };
+      const saveRes = await saveAutomationConfigPersistent(config);
+      return NextResponse.json({
+        ok: true,
+        config,
+        persistenceWarning: saveRes.warning ?? null,
+      });
     }
 
     if (action === "update_rules" && body.rules) {
-      const config = updateAutomationConfig((prev) => ({
-        ...prev,
-        rules: {
-          ...prev.rules,
-          ...body.rules,
-          relevanceThreshold: Math.max(
-            0,
-            Math.min(
-              100,
-              Number(body.rules?.relevanceThreshold ?? prev.rules.relevanceThreshold)
+      config.rules = {
+        ...config.rules,
+        ...body.rules,
+        relevanceThreshold: Math.max(
+          0,
+          Math.min(
+            100,
+            Number(
+              body.rules?.relevanceThreshold ?? config.rules.relevanceThreshold
             )
-          ),
-          dailyPostLimit: Math.max(
-            1,
-            Math.min(
-              10,
-              Number(body.rules?.dailyPostLimit ?? prev.rules.dailyPostLimit)
-            )
-          ),
-        },
-      }));
-      return NextResponse.json({ ok: true, config });
+          )
+        ),
+        dailyPostLimit: Math.max(
+          1,
+          Math.min(
+            10,
+            Number(body.rules?.dailyPostLimit ?? config.rules.dailyPostLimit)
+          )
+        ),
+      };
+      const saveRes = await saveAutomationConfigPersistent(config);
+      return NextResponse.json({
+        ok: true,
+        config,
+        persistenceWarning: saveRes.warning ?? null,
+      });
     }
 
     if (action === "run_now") {
@@ -165,11 +184,13 @@ export async function POST(req: NextRequest) {
         publicOrigin,
       });
 
+      const refreshed = await loadAutomationStatePersistent();
       return NextResponse.json({
         ok: log.status !== "error",
         log,
-        config: getAutomationConfig(),
-        logs: getAutomationLogs(),
+        config: refreshed.config,
+        logs: refreshed.logs,
+        jobs: refreshed.jobs,
       });
     }
 

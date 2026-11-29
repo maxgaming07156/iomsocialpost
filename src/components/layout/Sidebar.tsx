@@ -13,6 +13,7 @@ import {
   FolderOpen,
   BarChart3,
   Cpu,
+  Sparkles,
   Settings,
   RotateCcw,
   RefreshCw,
@@ -29,6 +30,7 @@ export const NAV_ITEMS = [
   { label: "Publishing Calendar", href: "/calendar", icon: CalendarDays },
   { label: "Media Library", href: "/media-library", icon: FolderOpen },
   { label: "Analytics", href: "/analytics", icon: BarChart3 },
+  { label: "Intelligence", href: "/intelligence", icon: Sparkles },
   { label: "Automation", href: "/automation", icon: Cpu },
   { label: "Settings", href: "/settings", icon: Settings },
 ];

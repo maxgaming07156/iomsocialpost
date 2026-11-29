@@ -99,6 +99,22 @@ function doGet(e) {
           data: readSheetRecordsSafe_('ANALYTICS_SNAPSHOTS')
         });
 
+      case 'automation_state':
+        return studioJsonResponse_({
+          ok: true,
+          data: {
+            settings: readSheetRecordsSafe_('AUTOMATION_SETTINGS'),
+            logs: readSheetRecordsSafe_('AUTOMATION_LOGS'),
+            jobs: readSheetRecordsSafe_('AUTOMATION_JOBS')
+          }
+        });
+
+      case 'content_insights':
+        return studioJsonResponse_({
+          ok: true,
+          data: readSheetRecordsSafe_('CONTENT_INSIGHTS')
+        });
+
       case 'all':
         return studioJsonResponse_({
           ok: true,

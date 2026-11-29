@@ -7,7 +7,10 @@ export type AppsScriptAction =
   | "media"
   | "queue"
   | "settings"
-  | "logs";
+  | "logs"
+  | "analytics_snapshots"
+  | "automation_state"
+  | "content_insights";
 
 const ALLOWED_ACTIONS = new Set<AppsScriptAction>([
   "all",
@@ -19,6 +22,9 @@ const ALLOWED_ACTIONS = new Set<AppsScriptAction>([
   "queue",
   "settings",
   "logs",
+  "analytics_snapshots",
+  "automation_state",
+  "content_insights",
 ]);
 
 export interface AppsScriptResult<T = unknown> {

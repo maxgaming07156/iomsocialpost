@@ -61,6 +61,18 @@ function doPost(e) {
         return handleRecordPublishResult_(payload);
       case 'save_analytics_snapshots':
         return handleSaveAnalyticsSnapshots_(payload);
+      case 'save_automation_settings':
+        return handleSaveAutomationSettings_(payload);
+      case 'append_automation_log':
+        return handleAppendAutomationLog_(payload);
+      case 'upsert_automation_job':
+        return handleUpsertAutomationJob_(payload);
+      case 'acquire_automation_lock':
+        return handleAcquireAutomationLock_(payload);
+      case 'release_automation_lock':
+        return handleReleaseAutomationLock_(payload);
+      case 'save_content_insight':
+        return handleSaveContentInsight_(payload);
       default:
         return studioPostJson_({
           ok: false,
@@ -634,4 +646,232 @@ function handleSaveAnalyticsSnapshots_(payload) {
   });
 
   return studioPostJson_({ ok: true, saved: saved });
+}
+
+/* =====================================================
+   7. PHASE 9 — PERSISTENT AUTOMATION & CONTENT INSIGHTS
+===================================================== */
+
+function getOrCreateSheetWithHeaders_(sheetName, headers) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(sheetName);
+  if (!sheet) {
+    sheet = ss.insertSheet(sheetName);
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  }
+  var colMap = ensureColumns_(sheet, headers);
+  return { sheet: sheet, colMap: colMap };
+}
+
+function upsertRowById_(sheet, colMap, idHeader, idValue, headers, record) {
+  var colCount = Object.keys(colMap).length;
+  var rowData = new Array(colCount).fill('');
+  headers.forEach(function(h) {
+    rowData[colMap[h]] = record[h] !== undefined && record[h] !== null ? record[h] : '';
+  });
+  var existingRowIdx = findRowIndexByValue_(sheet, colMap[idHeader], idValue);
+  if (existingRowIdx !== -1) {
+    sheet.getRange(existingRowIdx, 1, 1, colCount).setValues([rowData]);
+  } else {
+    sheet.appendRow(rowData);
+  }
+}
+
+function handleSaveAutomationSettings_(payload) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var rows = Array.isArray(payload.rows) ? payload.rows : [];
+    var headers = [
+      'automation_id',
+      'enabled',
+      'config_json',
+      'schedule_json',
+      'last_successful_execution',
+      'next_scheduled_execution',
+      'updated_at'
+    ];
+    var ctx = getOrCreateSheetWithHeaders_('AUTOMATION_SETTINGS', headers);
+    rows.forEach(function(r) {
+      var id = String(r.automation_id || '').trim();
+      if (!id) return;
+      upsertRowById_(ctx.sheet, ctx.colMap, 'automation_id', id, headers, r);
+    });
+    return studioPostJson_({ ok: true, saved: rows.length });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleAppendAutomationLog_(payload) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var log = payload.log || {};
+    var logId = String(log.log_id || '').trim();
+    if (!logId) {
+      return studioPostJson_({ ok: false, error: 'log.log_id is required.' });
+    }
+    var headers = [
+      'log_id',
+      'automation_name',
+      'execution_id',
+      'start_time',
+      'completion_time',
+      'status',
+      'stories_discovered',
+      'drafts_generated',
+      'images_selected',
+      'graphics_generated',
+      'posts_scheduled',
+      'error_details'
+    ];
+    var ctx = getOrCreateSheetWithHeaders_('AUTOMATION_LOGS', headers);
+    upsertRowById_(ctx.sheet, ctx.colMap, 'log_id', logId, headers, log);
+    return studioPostJson_({ ok: true, log_id: logId });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleUpsertAutomationJob_(payload) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var job = payload.job || {};
+    var jobId = String(job.job_id || '').trim();
+    if (!jobId) {
+      return studioPostJson_({ ok: false, error: 'job.job_id is required.' });
+    }
+    var headers = [
+      'job_id',
+      'job_type',
+      'related_id',
+      'job_status',
+      'execution_attempt',
+      'created_at',
+      'updated_at',
+      'last_error'
+    ];
+    var ctx = getOrCreateSheetWithHeaders_('AUTOMATION_JOBS', headers);
+    upsertRowById_(ctx.sheet, ctx.colMap, 'job_id', jobId, headers, job);
+    return studioPostJson_({ ok: true, job_id: jobId });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleAcquireAutomationLock_(payload) {
+  var lockKey = String(payload.lock_key || '').trim();
+  var ownerId = String(payload.owner_id || '').trim();
+  var ttlMs = Number(payload.ttl_ms || 600000);
+  if (!lockKey || !ownerId) {
+    return studioPostJson_({ ok: false, error: 'lock_key and owner_id are required.' });
+  }
+
+  var scriptLock = LockService.getScriptLock();
+  scriptLock.waitLock(15000);
+  try {
+    var headers = [
+      'job_id',
+      'job_type',
+      'related_id',
+      'job_status',
+      'execution_attempt',
+      'created_at',
+      'updated_at',
+      'last_error'
+    ];
+    var ctx = getOrCreateSheetWithHeaders_('AUTOMATION_JOBS', headers);
+    var rowIdx = findRowIndexByValue_(ctx.sheet, ctx.colMap.job_id, lockKey);
+    var nowMs = Date.now();
+    var nowIso = new Date(nowMs).toISOString();
+
+    if (rowIdx !== -1) {
+      var curStatus = String(ctx.sheet.getRange(rowIdx, ctx.colMap.job_status + 1).getValue() || '');
+      var updatedAtRaw = String(ctx.sheet.getRange(rowIdx, ctx.colMap.updated_at + 1).getValue() || '');
+      var updatedMs = updatedAtRaw ? Date.parse(updatedAtRaw) : 0;
+      if (curStatus === 'LOCKED' && updatedMs && (nowMs - updatedMs) < ttlMs) {
+        return studioPostJson_({ ok: true, acquired: false, reason: 'Lock held by another execution.' });
+      }
+    }
+
+    upsertRowById_(ctx.sheet, ctx.colMap, 'job_id', lockKey, headers, {
+      job_id: lockKey,
+      job_type: 'LOCK',
+      related_id: ownerId,
+      job_status: 'LOCKED',
+      execution_attempt: 1,
+      created_at: nowIso,
+      updated_at: nowIso,
+      last_error: ''
+    });
+    return studioPostJson_({ ok: true, acquired: true });
+  } finally {
+    scriptLock.releaseLock();
+  }
+}
+
+function handleReleaseAutomationLock_(payload) {
+  var lockKey = String(payload.lock_key || '').trim();
+  if (!lockKey) {
+    return studioPostJson_({ ok: false, error: 'lock_key is required.' });
+  }
+  var scriptLock = LockService.getScriptLock();
+  scriptLock.waitLock(15000);
+  try {
+    var headers = [
+      'job_id',
+      'job_type',
+      'related_id',
+      'job_status',
+      'execution_attempt',
+      'created_at',
+      'updated_at',
+      'last_error'
+    ];
+    var ctx = getOrCreateSheetWithHeaders_('AUTOMATION_JOBS', headers);
+    upsertRowById_(ctx.sheet, ctx.colMap, 'job_id', lockKey, headers, {
+      job_id: lockKey,
+      job_type: 'LOCK',
+      related_id: '',
+      job_status: 'RELEASED',
+      execution_attempt: 1,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      last_error: ''
+    });
+    return studioPostJson_({ ok: true, released: true });
+  } finally {
+    scriptLock.releaseLock();
+  }
+}
+
+function handleSaveContentInsight_(payload) {
+  var scriptLock = LockService.getScriptLock();
+  scriptLock.waitLock(15000);
+  try {
+    var insight = payload.insight || {};
+    var insightId = String(insight.insight_id || '').trim();
+    if (!insightId) {
+      return studioPostJson_({ ok: false, error: 'insight.insight_id is required.' });
+    }
+    var headers = [
+      'insight_id',
+      'insight_type',
+      'status',
+      'title',
+      'created_at',
+      'updated_at',
+      'date_range',
+      'posts_analysed',
+      'confidence',
+      'payload_json'
+    ];
+    var ctx = getOrCreateSheetWithHeaders_('CONTENT_INSIGHTS', headers);
+    upsertRowById_(ctx.sheet, ctx.colMap, 'insight_id', insightId, headers, insight);
+    return studioPostJson_({ ok: true, insight_id: insightId });
+  } finally {
+    scriptLock.releaseLock();
+  }
 }

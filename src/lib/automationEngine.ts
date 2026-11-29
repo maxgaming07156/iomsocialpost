@@ -650,6 +650,7 @@ export async function runAutomation(
                 () =>
                   createBufferPost({
                     channelId: channel.id,
+                    platform: post.platform,
                     text: `${post.caption}\n\n${post.hashtags.join(" ")}`.trim(),
                     schedulingType: channel.supportedSchedulingType,
                     mode: "customScheduled",

@@ -244,6 +244,7 @@ export async function POST(req: NextRequest) {
 
     const created = await createBufferPost({
       channelId: channel.id,
+      platform,
       text: caption,
       schedulingType: channel.supportedSchedulingType,
       mode,

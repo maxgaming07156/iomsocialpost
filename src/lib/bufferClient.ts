@@ -39,6 +39,7 @@ export interface BufferConnectionStatus {
 
 export interface BufferCreatePostParams {
   channelId: string;
+  platform?: "instagram" | "tiktok";
   text: string;
   schedulingType: "automatic" | "notification";
   mode: "addToQueue" | "customScheduled" | "shareNow";
@@ -459,6 +460,15 @@ export async function createBufferPost(
 
   if (typeof params.saveToDraft === "boolean") {
     input.saveToDraft = params.saveToDraft;
+  }
+
+  if (params.platform === "instagram") {
+    input.metadata = {
+      instagram: {
+        type: "post",
+        shouldShareToFeed: true,
+      },
+    };
   }
 
   const res = await queryBufferGraphQL<{

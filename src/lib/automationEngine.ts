@@ -1,0 +1,743 @@
+import {
+  callAppsScript,
+  isBackendConfigured,
+  postToAppsScript,
+} from "@/lib/appsScriptClient";
+import { getAnalyticsReport } from "@/lib/analyticsService";
+import {
+  acquireJobLock,
+  acquireStoryLock,
+  appendAutomationLog,
+  getAutomationConfig,
+  releaseJobLock,
+  releaseStoryLock,
+  updateJobState,
+} from "@/lib/automationStore";
+import {
+  createBufferPost,
+  getBufferConnectionStatus,
+  isBufferConfigured,
+  prepareAndVerifyMediaUrl,
+} from "@/lib/bufferClient";
+import {
+  normalizeHashtags,
+  sanitizeGraphicText,
+  sanitizePublicCopy,
+} from "@/lib/contentSanitizer";
+import { autoSelectArticleImage } from "@/lib/imageSelector";
+import { readPublishingControls } from "@/lib/publishingControls";
+import {
+  mapAllSheetsToStudioPayload,
+  RawAllSheetsResponse,
+} from "@/lib/sheetMappers";
+import {
+  AutomationJobKey,
+  AutomationRunLog,
+  SmartScheduleConfig,
+} from "@/types/automation";
+import { NewsStory, Platform, SocialPost } from "@/types/studio";
+
+const DEFAULT_IOM_RSS_FEEDS: Array<{ name: string; url: string; category: string }> = [
+  { name: "BBC Isle of Man", url: "https://feeds.bbci.co.uk/news/world/europe/isle_of_man/rss.xml", category: "Local News" },
+  { name: "Manx Radio", url: "https://www.manxradio.com/news/isle-of-man-news/rss/", category: "Local News" },
+  { name: "Isle of Man Government", url: "https://www.gov.im/news/rss/", category: "Government" },
+  { name: "Gef", url: "https://gef.im/feed/", category: "Community" },
+  { name: "Isle of Man Today", url: "https://www.iomtoday.co.im/rss", category: "Local News" },
+  { name: "3FM", url: "https://www.three.fm/news/isle-of-man-news/rss/", category: "Local News" },
+  { name: "Energy FM", url: "https://www.energyfm.net/cms/rss.xml", category: "Local News" },
+  { name: "Isle of Man TT", url: "https://www.iomttraces.com/rss/", category: "Motorsport" },
+];
+
+const IOM_HIGH_VALUE_KEYWORDS = [
+  "isle of man",
+  "douglas",
+  "ramsey",
+  "peel",
+  "castletown",
+  "tynwald",
+  "steam packet",
+  "tt",
+  "manx",
+  "airport",
+  "ronaldsway",
+  "mountain road",
+  "government",
+  "festival",
+  "weather",
+  "warning",
+  "heritage",
+  "archaeology",
+];
+
+async function withRetry<T>(
+  fn: () => Promise<T>,
+  retries: number,
+  shouldRetry: (err: unknown) => boolean = () => true
+): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt === retries || !shouldRetry(err)) break;
+      await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+function stripHtml(raw: string): string {
+  return raw
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractXmlTag(block: string, tag: string): string {
+  const match = block.match(
+    new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, "i")
+  );
+  return match ? stripHtml(match[1]) : "";
+}
+
+function extractRssItems(
+  xml: string,
+  sourceName: string,
+  category: string
+): Array<{
+  headline: string;
+  summary: string;
+  source: string;
+  sourceUrl: string;
+  imageUrl?: string;
+  publishedAt: string;
+  category: string;
+}> {
+  const items: Array<{
+    headline: string;
+    summary: string;
+    source: string;
+    sourceUrl: string;
+    imageUrl?: string;
+    publishedAt: string;
+    category: string;
+  }> = [];
+
+  const matches = xml.match(/<(item|entry)[\s\S]*?<\/\1>/gi) ?? [];
+  for (const rawItem of matches.slice(0, 12)) {
+    const headline = extractXmlTag(rawItem, "title");
+    const summary =
+      extractXmlTag(rawItem, "description") ||
+      extractXmlTag(rawItem, "summary") ||
+      extractXmlTag(rawItem, "content");
+    const linkMatch =
+      rawItem.match(/<link[^>]+href=["']([^"']+)["']/i)?.[1] ||
+      extractXmlTag(rawItem, "link");
+    const pubDate =
+      extractXmlTag(rawItem, "pubDate") ||
+      extractXmlTag(rawItem, "published") ||
+      extractXmlTag(rawItem, "updated") ||
+      new Date().toISOString();
+    const imgMatch =
+      rawItem.match(/<media:content[^>]+url=["']([^"']+)["']/i)?.[1] ||
+      rawItem.match(/<enclosure[^>]+url=["']([^"']+)["']/i)?.[1];
+
+    if (headline && linkMatch) {
+      items.push({
+        headline,
+        summary,
+        source: sourceName,
+        sourceUrl: linkMatch,
+        imageUrl: imgMatch,
+        publishedAt: pubDate,
+        category,
+      });
+    }
+  }
+  return items;
+}
+
+export function scoreStoryRelevance(headline: string, summary: string): number {
+  const haystack = `${headline} ${summary}`.toLowerCase();
+  let score = 45;
+  for (const kw of IOM_HIGH_VALUE_KEYWORDS) {
+    if (haystack.includes(kw)) score += 10;
+  }
+  if (summary.length > 80) score += 10;
+  return Math.min(100, Math.max(10, score));
+}
+
+function normalizeTitleKey(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function computeNextSmartScheduleSlots(
+  schedule: SmartScheduleConfig,
+  existingScheduledIso: string[],
+  count: number,
+  preferredDaysFromAnalytics?: string[]
+): { slots: string[]; analyticsInsightNote: string } {
+  const slots: string[] = [];
+  const usedTimes = existingScheduledIso
+    .map((s) => Date.parse(s))
+    .filter((t) => !Number.isNaN(t));
+
+  const minGapMs = Math.max(1, schedule.minHoursBetweenPosts) * 3600 * 1000;
+  const times =
+    schedule.preferredTimes.length > 0
+      ? schedule.preferredTimes
+      : ["09:00", "17:30"];
+
+  const activeDaysSet = new Set(
+    schedule.activeDays.length > 0
+      ? schedule.activeDays
+      : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+  );
+  const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+  const now = new Date();
+  for (let dayOffset = 0; dayOffset < 14 && slots.length < count; dayOffset++) {
+    const candidateDay = new Date(now);
+    candidateDay.setDate(now.getDate() + dayOffset);
+    const dayName = dayNames[candidateDay.getDay()];
+    if (!activeDaysSet.has(dayName)) continue;
+
+    const dateStr = candidateDay.toISOString().slice(0, 10);
+    const sameDayCount = usedTimes.filter((ts) => {
+      return new Date(ts).toISOString().slice(0, 10) === dateStr;
+    }).length;
+
+    if (sameDayCount >= schedule.maxScheduledPerDay) continue;
+
+    let scheduledForDay = sameDayCount;
+    for (const hhmm of times) {
+      if (scheduledForDay >= schedule.postsPerDay) break;
+      if (scheduledForDay >= schedule.maxScheduledPerDay) break;
+      if (slots.length >= count) break;
+
+      const [hh, mm] = hhmm.split(":").map((n) => Number(n) || 0);
+      const slotDate = new Date(candidateDay);
+      slotDate.setHours(hh, mm, 0, 0);
+      const ts = slotDate.getTime();
+      if (ts <= Date.now() + 15 * 60 * 1000) continue;
+
+      const tooClose = usedTimes.some((u) => Math.abs(u - ts) < minGapMs);
+      if (tooClose) continue;
+
+      usedTimes.push(ts);
+      scheduledForDay += 1;
+      slots.push(slotDate.toISOString());
+    }
+  }
+
+  const analyticsInsightNote =
+    schedule.useAnalyticsTiming &&
+    preferredDaysFromAnalytics &&
+    preferredDaysFromAnalytics.length > 0
+      ? `Analytics suggests stronger engagement on: ${preferredDaysFromAnalytics.join(", ")}.`
+      : "Using configured preferred times (insufficient historical analytics for day optimization).";
+
+  return { slots, analyticsInsightNote };
+}
+
+async function loadStudioStateSafe() {
+  if (!isBackendConfigured()) {
+    return null;
+  }
+  const res = await callAppsScript<RawAllSheetsResponse>("all");
+  if (!res.ok || !res.data) return null;
+  return mapAllSheetsToStudioPayload(
+    res.data,
+    res.timestamp || new Date().toISOString()
+  );
+}
+
+function buildEditorialCaptions(story: NewsStory): {
+  headline: string;
+  supportingText: string;
+  instagramCaption: string;
+  tiktokCaption: string;
+  hashtags: string[];
+} {
+  const cleanHeadline = sanitizeGraphicText(story.headline).slice(0, 110);
+  const cleanSummary = sanitizeGraphicText(story.summary || story.headline).slice(
+    0,
+    240
+  );
+
+  const igRaw = `${cleanHeadline}\n\n${cleanSummary}\n\nWhat do you make of this?`;
+  const ttRaw = `${cleanHeadline} — ${cleanSummary}`;
+
+  const instagramCaption = sanitizePublicCopy(igRaw, {
+    includeWebsiteCta: true,
+  });
+  const tiktokCaption = sanitizePublicCopy(ttRaw, {
+    includeWebsiteCta: true,
+  });
+
+  const hashtags = normalizeHashtags([
+    "#IsleOfMan",
+    "#InsideTheIOM",
+    "#ManxNews",
+    story.category ? `#${story.category.replace(/[^a-zA-Z0-9]/g, "")}` : "#IOM",
+  ]);
+
+  return {
+    headline: cleanHeadline,
+    supportingText: cleanSummary,
+    instagramCaption,
+    tiktokCaption,
+    hashtags,
+  };
+}
+
+export async function runAutomation(
+  target: AutomationJobKey | "all_pipeline",
+  options: { manual?: boolean; publicOrigin?: string } = {}
+): Promise<AutomationRunLog> {
+  const cfg = getAutomationConfig();
+  const startedAt = new Date().toISOString();
+  const lockKey = target === "all_pipeline" ? "all_pipeline" : target;
+
+  if (!options.manual && !cfg.masterEnabled) {
+    const skipped: AutomationRunLog = {
+      id: `run_${Date.now()}`,
+      automationKey: target,
+      automationName: target,
+      startedAt,
+      completedAt: new Date().toISOString(),
+      status: "skipped",
+      storiesDiscovered: 0,
+      draftsGenerated: 0,
+      imagesSelected: 0,
+      graphicsGenerated: 0,
+      postsScheduled: 0,
+      errors: [],
+      details: "Skipped: Master automation switch is OFF.",
+    };
+    appendAutomationLog(skipped);
+    return skipped;
+  }
+
+  if (!acquireJobLock(lockKey)) {
+    const overlapLog: AutomationRunLog = {
+      id: `run_${Date.now()}`,
+      automationKey: target,
+      automationName: target,
+      startedAt,
+      completedAt: new Date().toISOString(),
+      status: "skipped",
+      storiesDiscovered: 0,
+      draftsGenerated: 0,
+      imagesSelected: 0,
+      graphicsGenerated: 0,
+      postsScheduled: 0,
+      errors: ["Overlapping execution prevented by active lock."],
+      details: "Another run for this automation is already in progress.",
+    };
+    appendAutomationLog(overlapLog);
+    return overlapLog;
+  }
+
+  const errors: string[] = [];
+  let storiesDiscovered = 0;
+  let draftsGenerated = 0;
+  let imagesSelected = 0;
+  let graphicsGenerated = 0;
+  let postsScheduled = 0;
+  const detailsParts: string[] = [];
+
+  try {
+    const studio = await loadStudioStateSafe();
+    const existingNews = studio?.stories ?? [];
+    const existingPosts = studio?.posts ?? [];
+    const existingQueue = studio?.queue ?? [];
+
+    const existingTitleKeys = new Set(
+      existingNews.map((n) => normalizeTitleKey(n.headline))
+    );
+    const existingUrls = new Set(
+      existingNews.map((n) => n.sourceUrl.trim().toLowerCase()).filter(Boolean)
+    );
+
+    const shouldRun = (k: AutomationJobKey) => {
+      if (target === k) return true;
+      if (target !== "all_pipeline") return false;
+      const job = cfg.jobs.find((j) => j.key === k);
+      return Boolean(job?.enabled);
+    };
+
+    // 1. News Discovery & Scoring
+    if (shouldRun("news_discovery") || shouldRun("news_scoring")) {
+      updateJobState("news_discovery", { status: "running", lastError: null });
+      updateJobState("news_scoring", { status: "running", lastError: null });
+
+      const feedList =
+        studio?.settings.newsSources && studio.settings.newsSources.length > 0
+          ? studio.settings.newsSources
+              .filter((s) => s.enabled && s.feedUrl)
+              .map((s) => ({ name: s.name, url: s.feedUrl, category: "Local News" }))
+          : DEFAULT_IOM_RSS_FEEDS;
+
+      const feedResults = await Promise.allSettled(
+        feedList.map(async (feed) => {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 8000);
+          try {
+            const res = await fetch(feed.url, {
+              signal: controller.signal,
+              cache: "no-store",
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const xml = await res.text();
+            return extractRssItems(xml, feed.name, feed.category);
+          } finally {
+            clearTimeout(timer);
+          }
+        })
+      );
+
+      let newCount = 0;
+      let eligibleCount = 0;
+      let failedFeeds = 0;
+
+      for (let i = 0; i < feedResults.length; i++) {
+        const res = feedResults[i];
+        if (res.status === "rejected") {
+          failedFeeds++;
+          errors.push(`Feed ${feedList[i].name} failed: ${String(res.reason)}`);
+          continue;
+        }
+        for (const item of res.value) {
+          const tKey = normalizeTitleKey(item.headline);
+          const uKey = item.sourceUrl.trim().toLowerCase();
+          if (
+            cfg.rules.preventDuplicateStories &&
+            (existingTitleKeys.has(tKey) || existingUrls.has(uKey))
+          ) {
+            continue;
+          }
+          existingTitleKeys.add(tKey);
+          existingUrls.add(uKey);
+          newCount++;
+          const score = scoreStoryRelevance(item.headline, item.summary);
+          if (score >= cfg.rules.relevanceThreshold) {
+            eligibleCount++;
+          }
+        }
+      }
+
+      storiesDiscovered = newCount;
+      const doneAt = new Date().toISOString();
+      updateJobState("news_discovery", {
+        status: failedFeeds === feedList.length ? "error" : "success",
+        lastRunAt: doneAt,
+        lastError: failedFeeds > 0 ? `${failedFeeds} feed(s) failed` : null,
+      });
+      updateJobState("news_scoring", {
+        status: "success",
+        lastRunAt: doneAt,
+        lastError: null,
+      });
+      detailsParts.push(
+        `Discovery: ${newCount} new story(ies), ${eligibleCount} >= ${cfg.rules.relevanceThreshold} score (${failedFeeds} feed error(s)).`
+      );
+    }
+
+    // 2. Content Preparation (Captions + Image + NEEDS_REVIEW Drafts)
+    if (
+      shouldRun("caption_generation") ||
+      shouldRun("image_discovery") ||
+      shouldRun("graphic_generation") ||
+      shouldRun("post_preparation")
+    ) {
+      for (const k of [
+        "caption_generation",
+        "image_discovery",
+        "graphic_generation",
+        "post_preparation",
+      ] as AutomationJobKey[]) {
+        if (shouldRun(k)) updateJobState(k, { status: "running", lastError: null });
+      }
+
+      const storiesWithPosts = new Set(existingPosts.map((p) => p.storyId));
+      const candidateStories = existingNews
+        .filter((s) => s.relevanceScore >= cfg.rules.relevanceThreshold)
+        .filter((s) => !storiesWithPosts.has(s.id))
+        .slice(0, cfg.rules.dailyPostLimit);
+
+      for (const story of candidateStories) {
+        if (!acquireStoryLock(story.id)) continue;
+        try {
+          const copy = buildEditorialCaptions(story);
+
+          // Image discovery using existing Phase 5/6 intelligent selector
+          let imageStatusNote = "";
+          try {
+            const imgRes = await withRetry(
+              () =>
+                autoSelectArticleImage({
+                  headline: story.headline,
+                  description: story.summary,
+                  articleImageUrl: story.imageUrl || null,
+                }),
+              cfg.rules.autoRetryRecoverableFailures ? cfg.rules.maxRetries : 0
+            );
+            if (imgRes.ok && imgRes.selected) {
+              imagesSelected++;
+              if (
+                cfg.rules.flagUncertainLicensing &&
+                imgRes.selected.licenceCategory === "ARTICLE_ORIGINAL"
+              ) {
+                imageStatusNote = " [FLAG: Verify original article image reuse rights before approving]";
+              }
+            } else if (cfg.rules.flagMissingImages) {
+              imageStatusNote = " [FLAG: No verified image found — manual review needed]";
+            }
+          } catch (imgErr) {
+            errors.push(`Image search failed for ${story.id}: ${String(imgErr)}`);
+            imageStatusNote = " [FLAG: Image search error]";
+          }
+
+          if (isBackendConfigured()) {
+            for (const plat of cfg.schedule.platforms) {
+              const captionText =
+                plat === "instagram" ? copy.instagramCaption : copy.tiktokCaption;
+              const upsertRes = await postToAppsScript("upsert_post_for_article", {
+                article_id: story.id,
+                platform: plat.toUpperCase(),
+                headline: copy.headline,
+                caption: captionText,
+                hashtags: copy.hashtags.join(" "),
+                supporting_text: `${copy.supportingText}${imageStatusNote}`.slice(0, 1000),
+                status: "NEEDS_REVIEW",
+              });
+              if (upsertRes.ok) {
+                draftsGenerated++;
+                graphicsGenerated++;
+              } else {
+                errors.push(
+                  `Failed saving ${plat} NEEDS_REVIEW draft for ${story.id}: ${upsertRes.error}`
+                );
+              }
+            }
+          } else {
+            draftsGenerated += cfg.schedule.platforms.length;
+          }
+        } finally {
+          releaseStoryLock(story.id);
+        }
+      }
+
+      const doneAt = new Date().toISOString();
+      for (const k of [
+        "caption_generation",
+        "image_discovery",
+        "graphic_generation",
+        "post_preparation",
+      ] as AutomationJobKey[]) {
+        if (shouldRun(k)) {
+          updateJobState(k, {
+            status: errors.length > 0 && draftsGenerated === 0 ? "error" : "success",
+            lastRunAt: doneAt,
+          });
+        }
+      }
+      detailsParts.push(
+        `Prepared ${draftsGenerated} NEEDS_REVIEW draft(s) across ${candidateStories.length} eligible story(ies); ${imagesSelected} image(s) verified.`
+      );
+    }
+
+    // 3. Buffer Queue Management (STRICTLY APPROVED ONLY)
+    if (shouldRun("queue_management")) {
+      updateJobState("queue_management", { status: "running", lastError: null });
+
+      const controls = await readPublishingControls();
+      const queuedPostIds = new Set(existingQueue.map((q) => q.postId));
+      const approvedUnqueued: SocialPost[] = existingPosts.filter(
+        (p) =>
+          p.status === "APPROVED" &&
+          !queuedPostIds.has(p.id) &&
+          cfg.schedule.platforms.includes(p.platform as Platform) &&
+          Boolean(p.graphicUrl)
+      );
+
+      if (approvedUnqueued.length > 0 && isBufferConfigured()) {
+        const bufferStatus = await getBufferConnectionStatus();
+        if (!bufferStatus.ok) {
+          errors.push(bufferStatus.error || "Buffer connection unavailable.");
+        } else {
+          const existingScheduledIso = existingQueue
+            .map((q) => q.scheduledAt)
+            .filter(Boolean);
+          const { slots } = computeNextSmartScheduleSlots(
+            cfg.schedule,
+            existingScheduledIso,
+            approvedUnqueued.length
+          );
+
+          const publicOrigin =
+            options.publicOrigin || "https://iomsocialpost.vercel.app";
+
+          for (let i = 0; i < approvedUnqueued.length; i++) {
+            const post = approvedUnqueued[i];
+            const slotIso = slots[i];
+            if (!slotIso) break;
+
+            const channel =
+              post.platform === "instagram"
+                ? bufferStatus.instagramChannel
+                : bufferStatus.tiktokChannel;
+            if (!channel || channel.isDisconnected || channel.isLocked) {
+              errors.push(`Buffer channel unavailable for ${post.platform}`);
+              continue;
+            }
+
+            if (!controls.publishingEnabled) {
+              detailsParts.push(
+                "Queue management skipped Buffer submission: Global Publishing is OFF in Settings."
+              );
+              break;
+            }
+
+            const mediaCheck = await prepareAndVerifyMediaUrl(
+              post.graphicUrl || "",
+              publicOrigin,
+              post.platform
+            );
+            if (!mediaCheck.ok || !mediaCheck.url) {
+              errors.push(`Media URL invalid for ${post.id}: ${mediaCheck.error}`);
+              continue;
+            }
+
+            try {
+              const created = await withRetry(
+                () =>
+                  createBufferPost({
+                    channelId: channel.id,
+                    text: `${post.caption}\n\n${post.hashtags.join(" ")}`.trim(),
+                    schedulingType: channel.supportedSchedulingType,
+                    mode: "customScheduled",
+                    dueAt: slotIso,
+                    saveToDraft: controls.testMode,
+                    imageUrl: mediaCheck.url,
+                  }),
+                cfg.rules.autoRetryRecoverableFailures ? cfg.rules.maxRetries : 0
+              );
+
+              if (created.ok && created.post) {
+                postsScheduled++;
+                if (isBackendConfigured()) {
+                  await postToAppsScript("enqueue_post", {
+                    post_id: post.id,
+                    scheduled_at: slotIso,
+                  });
+                  await postToAppsScript("record_publish_result", {
+                    post_id: post.id,
+                    platform: post.platform,
+                    status: controls.testMode
+                      ? "DRAFT"
+                      : created.post.schedulingType === "notification"
+                      ? "NOTIFICATION_REQUIRED"
+                      : "SCHEDULED",
+                    job_id: `auto_${created.post.id}`,
+                    platform_post_id: created.post.id,
+                    buffer_post_id: created.post.id,
+                    scheduled_at: slotIso,
+                  });
+                }
+              } else {
+                errors.push(`Buffer rejected post ${post.id}: ${created.error}`);
+              }
+            } catch (bufErr) {
+              errors.push(`Buffer retry exhausted for ${post.id}: ${String(bufErr)}`);
+            }
+          }
+        }
+      }
+
+      updateJobState("queue_management", {
+        status: errors.length > 0 && postsScheduled === 0 ? "error" : "success",
+        lastRunAt: new Date().toISOString(),
+        lastError: errors[0] ?? null,
+      });
+      detailsParts.push(`Queue: ${postsScheduled} approved post(s) scheduled.`);
+    }
+
+    // 4. Analytics Refresh
+    if (shouldRun("analytics_refresh")) {
+      updateJobState("analytics_refresh", { status: "running", lastError: null });
+      const report = await getAnalyticsReport({
+        range: "30d",
+        forceRefresh: true,
+      });
+      updateJobState("analytics_refresh", {
+        status: report.ok ? "success" : "error",
+        lastRunAt: new Date().toISOString(),
+        lastError: report.bufferError ?? null,
+      });
+      detailsParts.push(
+        `Analytics refreshed (${report.overview.totalPublished} published posts in 30d window).`
+      );
+    }
+
+    const log: AutomationRunLog = {
+      id: `run_${Date.now()}`,
+      automationKey: target,
+      automationName:
+        target === "all_pipeline"
+          ? "Full Automation Pipeline"
+          : cfg.jobs.find((j) => j.key === target)?.label || target,
+      startedAt,
+      completedAt: new Date().toISOString(),
+      status:
+        errors.length === 0
+          ? "success"
+          : storiesDiscovered + draftsGenerated + postsScheduled > 0
+          ? "partial"
+          : "error",
+      storiesDiscovered,
+      draftsGenerated,
+      imagesSelected,
+      graphicsGenerated,
+      postsScheduled,
+      errors,
+      details: detailsParts.join(" ") || "Completed.",
+    };
+    appendAutomationLog(log);
+    return log;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Unexpected automation error.";
+    errors.push(msg);
+    const failLog: AutomationRunLog = {
+      id: `run_${Date.now()}`,
+      automationKey: target,
+      automationName: target,
+      startedAt,
+      completedAt: new Date().toISOString(),
+      status: "error",
+      storiesDiscovered,
+      draftsGenerated,
+      imagesSelected,
+      graphicsGenerated,
+      postsScheduled,
+      errors,
+      details: msg,
+    };
+    appendAutomationLog(failLog);
+    return failLog;
+  } finally {
+    releaseJobLock(lockKey);
+  }
+}

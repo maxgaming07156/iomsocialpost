@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { callAppsScript, isBackendConfigured } from "@/lib/appsScriptClient";
 import {
   DEFAULT_PUBLISHING_CONTROLS,
   PublishingControls,
@@ -15,7 +16,34 @@ export const PUBLISHING_CONTROLS_COOKIE = "iom_pub_controls_v1";
 export async function readPublishingControls(): Promise<PublishingControls> {
   const store = await cookies();
   const raw = store.get(PUBLISHING_CONTROLS_COOKIE)?.value;
-  if (!raw) return { ...DEFAULT_PUBLISHING_CONTROLS };
+  if (!raw) {
+    // Fallback for background Vercel Cron (no browser cookies): read from Google Sheets AUTOMATION_SETTINGS
+    if (isBackendConfigured()) {
+      const stateRes = await callAppsScript<{
+        settings?: Array<Record<string, unknown>>;
+      }>("automation_state");
+      const row = stateRes.ok
+        ? stateRes.data?.settings?.find(
+            (r) => String(r.automation_id || "").trim() === "PUBLISHING_CONTROLS"
+          )
+        : undefined;
+      if (row?.config_json) {
+        try {
+          const parsed = JSON.parse(String(row.config_json)) as Partial<PublishingControls>;
+          return {
+            publishingEnabled: Boolean(parsed.publishingEnabled),
+            instagramPublishingEnabled: Boolean(parsed.instagramPublishingEnabled),
+            tiktokPublishingEnabled: Boolean(parsed.tiktokPublishingEnabled),
+            manualConfirmationRequired: parsed.manualConfirmationRequired !== false,
+            testMode: parsed.testMode !== false,
+          };
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return { ...DEFAULT_PUBLISHING_CONTROLS };
+  }
 
   if (isTokenEncryptionConfigured()) {
     const decrypted = decryptJsonPayload<Partial<PublishingControls>>(raw);

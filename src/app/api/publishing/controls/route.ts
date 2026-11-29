@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isBackendConfigured, postToAppsScript } from "@/lib/appsScriptClient";
 import {
   PUBLISHING_CONTROLS_COOKIE,
   readPublishingControls,
@@ -45,6 +46,22 @@ export async function POST(req: NextRequest) {
     testMode:
       typeof body.testMode === "boolean" ? body.testMode : current.testMode,
   };
+
+  if (isBackendConfigured()) {
+    await postToAppsScript("save_automation_settings", {
+      rows: [
+        {
+          automation_id: "PUBLISHING_CONTROLS",
+          enabled: next.publishingEnabled,
+          config_json: JSON.stringify(next),
+          schedule_json: "",
+          last_successful_execution: "",
+          next_scheduled_execution: "",
+          updated_at: new Date().toISOString(),
+        },
+      ],
+    });
+  }
 
   const { value, options } = serializePublishingControls(next);
   const res = NextResponse.json({ ok: true, controls: next });

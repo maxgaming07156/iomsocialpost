@@ -243,7 +243,8 @@ export function E2ETestModal({
       setSavedPostId(savedId);
 
       // Upload actual rendered 1080x1350 branded PNG to Drive & Sheet so Buffer receives the finished graphic
-      let finalGraphicUrl = selImg.originalUrl;
+      let finalGraphicUrl = "";
+      let saveGraphicError = "";
       try {
         const saveGfxRes = await fetch("/api/studio/save-graphic", {
           method: "POST",
@@ -251,15 +252,30 @@ export function E2ETestModal({
           body: JSON.stringify({
             postId: savedId,
             fileName: `insidetheiom-${savedId}-instagram.png`,
-            mimeType: "image/png",
-            base64Data: rendered.dataUrl,
+            pngDataUrl: rendered.dataUrl,
           }),
         }).then((r) => r.json());
         if (saveGfxRes.ok && saveGfxRes.graphicUrl) {
           finalGraphicUrl = saveGfxRes.graphicUrl;
+        } else {
+          saveGraphicError = saveGfxRes.error || "Failed to save PNG to Google Drive.";
         }
-      } catch {
-        // fallback handled below
+      } catch (err) {
+        saveGraphicError = err instanceof Error ? err.message : "Network error saving PNG.";
+      }
+
+      if (!finalGraphicUrl) {
+        updateStep(11, {
+          state: "failed",
+          durationMs: 10,
+          detail: saveGraphicError || "Branded PNG upload failed.",
+        });
+        updateStep(12, {
+          state: "failed",
+          durationMs: 0,
+          detail: "Blocked: will not send raw unbranded photo to Buffer.",
+        });
+        return;
       }
       setExportedGraphicUrl(finalGraphicUrl);
 

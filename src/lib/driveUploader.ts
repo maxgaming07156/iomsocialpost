@@ -1,7 +1,9 @@
 /**
  * driveUploader.ts
- * Uploads branded graphic PNGs directly to Google Drive using a Service Account.
- * Completely independent of Apps Script — no OAuth popup, no deployment issues.
+ * Uploads branded graphic PNGs directly to Google Drive.
+ * Supports:
+ *  1. OAuth2 Refresh Token (recommended for personal Google Drive — uses your own Drive quota)
+ *  2. Service Account JSON (for Google Workspace Shared Drives)
  */
 
 interface DriveUploadResult {
@@ -16,34 +18,64 @@ interface DriveUploadError {
   error: string;
 }
 
-function getCredentials() {
-  const raw = process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
-  if (!raw) throw new Error("GOOGLE_SERVICE_ACCOUNT_JSON env var is not set.");
-  try {
-    const parsed = JSON.parse(raw) as {
-      client_email: string;
-      private_key: string;
-    };
-    if (parsed.private_key) {
-      parsed.private_key = parsed.private_key.replace(/\\n/g, "\n");
-    }
-    return parsed;
-  } catch {
-    throw new Error("GOOGLE_SERVICE_ACCOUNT_JSON is not valid JSON.");
-  }
-}
-
 function getFolderId(): string {
-  const id = process.env.GOOGLE_DRIVE_GRAPHICS_FOLDER_ID;
-  if (!id) throw new Error("GOOGLE_DRIVE_GRAPHICS_FOLDER_ID env var is not set.");
+  const id = process.env.GOOGLE_DRIVE_GRAPHICS_FOLDER_ID?.trim();
+  if (!id) {
+    throw new Error("GOOGLE_DRIVE_GRAPHICS_FOLDER_ID env var is not set.");
+  }
   return id;
 }
 
-async function getAccessToken(credentials: {
-  client_email: string;
-  private_key: string;
-}): Promise<string> {
-  // Build a JWT for Google OAuth2
+async function getOAuthRefreshAccessToken(): Promise<string | null> {
+  const clientId = process.env.GOOGLE_DRIVE_CLIENT_ID?.trim();
+  const clientSecret = process.env.GOOGLE_DRIVE_CLIENT_SECRET?.trim();
+  const refreshToken = process.env.GOOGLE_DRIVE_REFRESH_TOKEN?.trim();
+
+  if (!clientId || !clientSecret || !refreshToken) {
+    return null;
+  }
+
+  const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: refreshToken,
+      grant_type: "refresh_token",
+    }),
+  });
+
+  if (!tokenRes.ok) {
+    const err = await tokenRes.text();
+    throw new Error(`Failed to refresh Google Drive OAuth token: ${err}`);
+  }
+
+  const tokenData = await tokenRes.json();
+  return tokenData.access_token as string;
+}
+
+async function getServiceAccountAccessToken(): Promise<string> {
+  const raw = process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
+  if (!raw) {
+    throw new Error(
+      "Google Drive credentials are not configured. Set GOOGLE_DRIVE_CLIENT_ID, GOOGLE_DRIVE_CLIENT_SECRET, and GOOGLE_DRIVE_REFRESH_TOKEN."
+    );
+  }
+
+  let credentials: { client_email: string; private_key: string };
+  try {
+    credentials = JSON.parse(raw) as {
+      client_email: string;
+      private_key: string;
+    };
+    if (credentials.private_key) {
+      credentials.private_key = credentials.private_key.replace(/\\n/g, "\n");
+    }
+  } catch {
+    throw new Error("GOOGLE_SERVICE_ACCOUNT_JSON is not valid JSON.");
+  }
+
   const now = Math.floor(Date.now() / 1000);
   const header = { alg: "RS256", typ: "JWT" };
   const payload = {
@@ -63,7 +95,6 @@ async function getAccessToken(credentials: {
 
   const signingInput = `${encode(header)}.${encode(payload)}`;
 
-  // Use Node crypto to sign with RS256
   const { createSign } = await import("crypto");
   const sign = createSign("RSA-SHA256");
   sign.update(signingInput);
@@ -76,7 +107,6 @@ async function getAccessToken(credentials: {
 
   const jwt = `${signingInput}.${signature}`;
 
-  // Exchange JWT for access token
   const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -95,6 +125,12 @@ async function getAccessToken(credentials: {
   return tokenData.access_token as string;
 }
 
+async function getAccessToken(): Promise<string> {
+  const oauthToken = await getOAuthRefreshAccessToken();
+  if (oauthToken) return oauthToken;
+  return getServiceAccountAccessToken();
+}
+
 /**
  * Upload a base64-encoded PNG/JPEG to Google Drive.
  * Returns a publicly accessible URL (anyone with link can view).
@@ -107,14 +143,11 @@ export async function uploadGraphicToDrive(params: {
   origin: string; // e.g. https://iomsocialpost.vercel.app
 }): Promise<DriveUploadResult | DriveUploadError> {
   try {
-    const credentials = getCredentials();
     const folderId = getFolderId();
-    const accessToken = await getAccessToken(credentials);
+    const accessToken = await getAccessToken();
 
-    // Convert base64 to Buffer
     const imageBuffer = Buffer.from(params.base64Data, "base64");
 
-    // Multipart upload to Drive
     const boundary = "InsideTheIOM_boundary_" + Date.now();
     const metadataPart = JSON.stringify({
       name: params.fileName,
@@ -122,7 +155,6 @@ export async function uploadGraphicToDrive(params: {
       description: `InsideTheIOM branded graphic — Post ID: ${params.postId}`,
     });
 
-    // Build multipart body manually (avoids stream issues in edge-compatible contexts)
     const metaBytes = Buffer.from(
       `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadataPart}\r\n--${boundary}\r\nContent-Type: ${params.mimeType}\r\n\r\n`,
       "utf8"
@@ -131,7 +163,7 @@ export async function uploadGraphicToDrive(params: {
     const bodyBuffer = Buffer.concat([metaBytes, imageBuffer, closingBytes]);
 
     const uploadRes = await fetch(
-      "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink",
+      "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,webViewLink",
       {
         method: "POST",
         headers: {
@@ -145,15 +177,17 @@ export async function uploadGraphicToDrive(params: {
 
     if (!uploadRes.ok) {
       const errText = await uploadRes.text();
-      return { ok: false, error: `Drive upload failed (${uploadRes.status}): ${errText}` };
+      return {
+        ok: false,
+        error: `Drive upload failed (${uploadRes.status}): ${errText}`,
+      };
     }
 
     const uploadData = await uploadRes.json();
     const fileId = uploadData.id as string;
 
-    // Make file publicly viewable (anyone with link)
     const permRes = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${fileId}/permissions`,
+      `https://www.googleapis.com/drive/v3/files/${fileId}/permissions?supportsAllDrives=true`,
       {
         method: "POST",
         headers: {
@@ -165,12 +199,13 @@ export async function uploadGraphicToDrive(params: {
     );
 
     if (!permRes.ok) {
-      // Non-fatal — file is uploaded, just not public. Use proxy URL.
-      console.warn("[DriveUploader] Could not set public permission on file:", fileId);
+      console.warn(
+        "[DriveUploader] Could not set public permission on file:",
+        fileId
+      );
     }
 
     const driveUrl = `https://drive.google.com/uc?export=view&id=${fileId}`;
-    // Use our own media proxy so Buffer can always fetch it
     const publicUrl = `${params.origin}/api/studio/media/${fileId}.${
       params.mimeType === "image/jpeg" ? "jpg" : "png"
     }`;

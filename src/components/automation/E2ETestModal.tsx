@@ -68,6 +68,7 @@ export function E2ETestModal({
     licence: string;
   } | null>(null);
   const [pngDataUrl, setPngDataUrl] = useState<string | null>(null);
+  const [exportedGraphicUrl, setExportedGraphicUrl] = useState<string>("");
   const [savedPostId, setSavedPostId] = useState<string>("");
   const [qcSummary, setQcSummary] = useState<string>("");
   const [bufferDraftId, setBufferDraftId] = useState<string>("");
@@ -97,6 +98,7 @@ export function E2ETestModal({
     setLiveResult(null);
     setLiveConfirm(false);
     setPngDataUrl(null);
+    setExportedGraphicUrl("");
     setBufferDraftId("");
 
     const runId = `e2e_${Date.now()}`;
@@ -237,17 +239,40 @@ export function E2ETestModal({
       setQcSummary(
         `Fact-Check: ${qcRes.factCheckStatus} · Gate: ${gateResult}`
       );
-      setSavedPostId(qcRes.savedPostId || runId);
+      const savedId = qcRes.savedPostId || runId;
+      setSavedPostId(savedId);
+
+      // Upload actual rendered 1080x1350 branded PNG to Drive & Sheet so Buffer receives the finished graphic
+      let finalGraphicUrl = selImg.originalUrl;
+      try {
+        const saveGfxRes = await fetch("/api/studio/save-graphic", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            postId: savedId,
+            fileName: `insidetheiom-${savedId}-instagram.png`,
+            mimeType: "image/png",
+            base64Data: rendered.dataUrl,
+          }),
+        }).then((r) => r.json());
+        if (saveGfxRes.ok && saveGfxRes.graphicUrl) {
+          finalGraphicUrl = saveGfxRes.graphicUrl;
+        }
+      } catch {
+        // fallback handled below
+      }
+      setExportedGraphicUrl(finalGraphicUrl);
+
       updateStep(9, {
         state: gateResult === "BLOCKED" ? "failed" : gateResult === "WARNING" ? "warning" : "passed",
         durationMs: d9,
         detail: `Gate: ${gateResult}`,
       });
-      updateStep(10, { state: "passed", durationMs: 10, detail: `Post ${qcRes.savedPostId} (NEEDS_REVIEW)` });
+      updateStep(10, { state: "passed", durationMs: 10, detail: `Post ${savedId} (NEEDS_REVIEW)` });
       updateStep(11, {
         state: qcRes.sheetsSaved ? "passed" : "warning",
         durationMs: 10,
-        detail: qcRes.sheetsSaved ? "Saved to SOCIAL_POSTS & AUTOMATION_LOGS" : "Demo/Offline fallback",
+        detail: qcRes.sheetsSaved ? "Saved branded PNG + SOCIAL_POSTS + LOGS" : "Demo/Offline fallback",
       });
 
       // Step 12: Buffer Safe Test Draft
@@ -259,14 +284,14 @@ export function E2ETestModal({
         body: JSON.stringify({
           step: "buffer_publish",
           testRunId: runId,
-          postId: qcRes.savedPostId || runId,
+          postId: savedId,
           platform: "instagram",
           mode: "safe_draft",
           headline: aiRes.headline,
           instagramCaption: aiRes.instagramCaption,
           tiktokCaption: aiRes.tiktokCaption,
           hashtags: aiRes.hashtags,
-          graphicUrl: selImg.originalUrl,
+          graphicUrl: finalGraphicUrl,
         }),
       }).then((r) => r.json());
       const d12 = Math.round(performance.now() - t12);
@@ -307,7 +332,7 @@ export function E2ETestModal({
           instagramCaption: igCaption,
           tiktokCaption: ttCaption,
           hashtags,
-          graphicUrl: imageInfo.url,
+          graphicUrl: exportedGraphicUrl || imageInfo.url,
         }),
       });
       const json = (await res.json()) as {

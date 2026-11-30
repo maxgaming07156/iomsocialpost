@@ -103,6 +103,35 @@ async function callGemini(prompt: string): Promise<AiCallResult> {
   }
 }
 
+const PREFERRED_GROQ_MODELS = [
+  "llama-3.3-70b-versatile",
+  "llama-3.1-8b-instant",
+  "openai/gpt-oss-120b",
+  "openai/gpt-oss-20b",
+  "qwen/qwen3-32b",
+  "gemma2-9b-it",
+];
+
+async function listAvailableGroqModels(apiKey: string): Promise<string[]> {
+  try {
+    const res = await fetch("https://api.groq.com/openai/v1/models", {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as { data?: Array<{ id?: string }> };
+    const ids = (json.data || [])
+      .map((m) => String(m.id || "").trim())
+      .filter(
+        (id) =>
+          id &&
+          !/whisper|guard|tts|playai|orpheus|safeguard|prompt-guard/i.test(id)
+      );
+    return ids;
+  } catch {
+    return [];
+  }
+}
+
 async function callGroq(prompt: string): Promise<AiCallResult> {
   const apiKey = readServerEnvKey("GROQ_API_KEY");
   if (!apiKey) {
@@ -113,68 +142,94 @@ async function callGroq(prompt: string): Promise<AiCallResult> {
     };
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
-  try {
-    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      signal: controller.signal,
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: "llama-3.3-70b-versatile",
-        temperature: 0.3,
-        response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "system",
-            content:
-              "You are an editorial strategist for InsideTheIOM (Isle of Man). Always respond with valid JSON only. Never invent facts, statistics, or external publisher names.",
-          },
-          { role: "user", content: prompt },
-        ],
-      }),
-    });
-    if (!res.ok) {
-      let apiMsg = "";
-      try {
-        const errJson = (await res.json()) as { error?: { message?: string } };
-        apiMsg = errJson?.error?.message ? ` (${errJson.error.message})` : "";
-      } catch {
-        // ignore body parse errors
+  const runModel = async (model: string): Promise<AiCallResult & { status?: number }> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.3,
+          response_format: { type: "json_object" },
+          messages: [
+            {
+              role: "system",
+              content:
+                "You are an editorial strategist for InsideTheIOM (Isle of Man). Always respond with valid JSON only. Never invent facts, statistics, or external publisher names.",
+            },
+            { role: "user", content: prompt },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        let apiMsg = "";
+        try {
+          const errJson = (await res.json()) as { error?: { message?: string } };
+          apiMsg = errJson?.error?.message ? ` (${errJson.error.message})` : "";
+        } catch {
+          // ignore body parse errors
+        }
+        const detail =
+          res.status === 401 || res.status === 403
+            ? `authentication failed — check GROQ_API_KEY${apiMsg}`
+            : res.status === 429
+              ? `rate limit exceeded${apiMsg}`
+              : `HTTP ${res.status}${apiMsg}`;
+        return { ok: false, provider: "Groq", error: `Groq ${detail}`, status: res.status };
       }
-      const detail =
-        res.status === 401 || res.status === 403
-          ? `authentication failed — check GROQ_API_KEY${apiMsg}`
-          : res.status === 429
-            ? `rate limit exceeded${apiMsg}`
-            : `HTTP ${res.status}${apiMsg}`;
-      return { ok: false, provider: "Groq", error: `Groq ${detail}` };
+      const json = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const text = json.choices?.[0]?.message?.content?.trim();
+      if (!text) {
+        return { ok: false, provider: "Groq", error: "Empty Groq response." };
+      }
+      return { ok: true, provider: "Groq", text };
+    } catch (err) {
+      return {
+        ok: false,
+        provider: "Groq",
+        error:
+          err instanceof Error && err.name === "AbortError"
+            ? "Groq request timed out."
+            : err instanceof Error
+              ? err.message
+              : "Groq network request failed.",
+      };
+    } finally {
+      clearTimeout(timer);
     }
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const text = json.choices?.[0]?.message?.content?.trim();
-    if (!text) {
-      return { ok: false, provider: "Groq", error: "Empty Groq response." };
-    }
-    return { ok: true, provider: "Groq", text };
-  } catch (err) {
-    return {
-      ok: false,
-      provider: "Groq",
-      error:
-        err instanceof Error && err.name === "AbortError"
-          ? "Groq request timed out."
-          : err instanceof Error
-            ? err.message
-            : "Groq network request failed.",
-    };
-  } finally {
-    clearTimeout(timer);
+  };
+
+  // Try preferred model first; if 404 (model inaccessible/deprecated), discover available models on this key
+  const first = await runModel(PREFERRED_GROQ_MODELS[0]);
+  if (first.ok || first.status !== 404) {
+    return first;
   }
+
+  const available = await listAvailableGroqModels(apiKey);
+  const candidates = [
+    ...PREFERRED_GROQ_MODELS.slice(1).filter((m) =>
+      available.length === 0 ? true : available.includes(m)
+    ),
+    ...available.filter((m) => !PREFERRED_GROQ_MODELS.includes(m)),
+  ].slice(0, 4);
+
+  let lastResult: AiCallResult = first;
+  for (const model of candidates) {
+    const attempt = await runModel(model);
+    if (attempt.ok || (attempt.status && attempt.status !== 404)) {
+      return attempt;
+    }
+    lastResult = attempt;
+  }
+  return lastResult;
 }
 
 export async function generateStructuredAiJson<T>(

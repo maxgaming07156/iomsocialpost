@@ -256,6 +256,75 @@ export function auditPostContent(
     });
   }
 
+  // 2b. Repetition & Hashtag Spam Checks
+  if (post.supportingText) {
+    const supSim = jaccard(tokenize(post.headline), tokenize(post.supportingText));
+    if (supSim >= 0.6) {
+      issues.push({
+        id: `rep_sup_${post.id}`,
+        checkType: "caption",
+        severity: "warning",
+        status: "open",
+        targetType: "post",
+        targetId: post.id,
+        title: post.headline,
+        platform: post.platform,
+        whatFailed: "Graphic supporting text repeats the graphic headline",
+        whyFailed: "Supporting graphic text should add a distinct detail or be left blank.",
+        evidence: `Similarity: ${Math.round(supSim * 100)}%`,
+        suggestedCorrection: "Rewrite supporting text with a useful detail or remove it.",
+        confidence: "high",
+        detectedAt: now,
+        mandatory: false,
+      });
+    }
+  }
+
+  const hlSet = new Set(tokenize(post.headline));
+  const capNewTokens = tokenize(post.caption).filter((t) => !hlSet.has(t));
+  if (capNewTokens.length < 4) {
+    issues.push({
+      id: `rep_cap_${post.id}`,
+      checkType: "caption",
+      severity: "warning",
+      status: "open",
+      targetType: "post",
+      targetId: post.id,
+      title: post.headline,
+      platform: post.platform,
+      whatFailed: "Caption repeats the graphic headline without adding context",
+      whyFailed: "Captions must add context (what happened, where, why it matters) beyond the graphic.",
+      evidence: `Only ${capNewTokens.length} new context words beyond headline`,
+      suggestedCorrection: "Expand the caption with source-supported context and an opening hook.",
+      confidence: "high",
+      detectedAt: now,
+      mandatory: false,
+    });
+  }
+
+  const spamTags = post.hashtags.filter((t) =>
+    /^#(fyp|foryou|foryoupage|viral|trending|explorepage)$/i.test(t)
+  );
+  if (spamTags.length > 0) {
+    issues.push({
+      id: `tag_spam_${post.id}`,
+      checkType: "caption",
+      severity: "warning",
+      status: "open",
+      targetType: "post",
+      targetId: post.id,
+      title: post.headline,
+      platform: post.platform,
+      whatFailed: `Generic spam hashtag(s) detected: ${spamTags.join(", ")}`,
+      whyFailed: "Use specific Isle of Man topic/location hashtags instead of #FYP or #Viral.",
+      evidence: spamTags.join(", "),
+      suggestedCorrection: "Remove #FYP/#Viral and keep 3–6 story-relevant tags.",
+      confidence: "high",
+      detectedAt: now,
+      mandatory: false,
+    });
+  }
+
   if (!/insidetheiom\.com/i.test(post.caption)) {
     issues.push({
       id: `cap_cta_${post.id}`,

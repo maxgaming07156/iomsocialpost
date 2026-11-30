@@ -5,18 +5,30 @@ const EXTERNAL_PUBLISHER_PATTERNS: RegExp[] = [
 
 const EXTERNAL_URL_REGEX = /https?:\/\/(?!insidetheiom\.com\b)[^\s)]+/gi;
 
+const SPAM_HASHTAGS = new Set([
+  "#fyp",
+  "#foryou",
+  "#foryoupage",
+  "#viral",
+  "#trending",
+  "#explore",
+  "#explorepage",
+  "#viralvideo",
+  "#instagood",
+  "#followme",
+]);
+
 /**
  * Removes external publisher names, attribution phrases, and external URLs
  * from public-facing copy (headlines, graphic descriptions, captions).
  */
 export function sanitizePublicCopy(
   input: string,
-  options: { includeWebsiteCta?: boolean } = {}
+  options: { includeWebsiteCta?: boolean; ctaText?: string } = {}
 ): string {
   let text = String(input || "").trim();
   if (!text) return "";
 
-  // Replace "Read more: <external url>" or standalone external URLs
   text = text.replace(/read\s+more\s*:?\s*https?:\/\/(?!insidetheiom\.com\b)[^\s)]+/gi, "");
   text = text.replace(EXTERNAL_URL_REGEX, "");
 
@@ -24,7 +36,11 @@ export function sanitizePublicCopy(
     text = text.replace(pattern, "");
   }
 
-  // Clean up leftover punctuation/whitespace artifacts
+  // Remove orphaned attribution lead-ins left behind after publisher removal
+  text = text
+    .replace(/^\s*(?:previously\s+reported\s+that|reportedly\s+said\s+that|has\s+reported\s+that)\s+/i, "")
+    .trim();
+
   text = text
     .replace(/[ \t]{2,}/g, " ")
     .replace(/\n{3,}/g, "\n\n")
@@ -35,7 +51,8 @@ export function sanitizePublicCopy(
   if (options.includeWebsiteCta) {
     const hasIomCta = /insidetheiom\.com/i.test(text);
     if (!hasIomCta) {
-      text = `${text}\n\nRead more at https://insidetheiom.com`;
+      const cta = options.ctaText || "Read more at insidetheiom.com";
+      text = `${text}\n\n${cta}`;
     }
   }
 
@@ -53,43 +70,35 @@ export function sanitizeGraphicText(input: string): string {
     .trim();
 }
 
-const DEFAULT_IOM_HASHTAGS = [
-  "#IsleOfMan",
-  "#InsideTheIOM",
-  "#ManxNews",
-  "#IsleOfManNews",
-  "#ManxLife",
-  "#IOM",
-  "#ManxCommunity",
-  "#DiscoverIOM",
-];
-
 /**
- * Deduplicates hashtags case-insensitively and ensures 8–12 relevant tags.
+ * Deduplicates hashtags case-insensitively, removes spam tags (#FYP, #Viral, etc.),
+ * ensures #IsleOfMan and #InsideTheIOM are included, and keeps a focused 3–6 tag set.
  */
-export function normalizeHashtags(rawTags: string[]): string[] {
+export function normalizeHashtags(
+  rawTags: string[],
+  options: { max?: number } = {}
+): string[] {
+  const maxTags = Math.min(8, Math.max(3, options.max ?? 6));
   const seen = new Set<string>();
   const cleaned: string[] = [];
 
-  for (const raw of rawTags) {
-    const trimmed = String(raw || "").trim();
-    if (!trimmed) continue;
+  const addTag = (tag: string) => {
+    const trimmed = String(tag || "").trim().replace(/[^a-zA-Z0-9_#]/g, "");
+    if (!trimmed || trimmed === "#") return;
     const formatted = trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
     const key = formatted.toLowerCase();
-    if (seen.has(key)) continue;
+    if (SPAM_HASHTAGS.has(key) || seen.has(key)) return;
     seen.add(key);
     cleaned.push(formatted);
-    if (cleaned.length >= 12) break;
+  };
+
+  addTag("#IsleOfMan");
+  addTag("#InsideTheIOM");
+
+  for (const raw of rawTags) {
+    if (cleaned.length >= maxTags) break;
+    addTag(raw);
   }
 
-  for (const fallback of DEFAULT_IOM_HASHTAGS) {
-    if (cleaned.length >= 8) break;
-    const key = fallback.toLowerCase();
-    if (!seen.has(key)) {
-      seen.add(key);
-      cleaned.push(fallback);
-    }
-  }
-
-  return cleaned.slice(0, 12);
+  return cleaned.slice(0, maxTags);
 }

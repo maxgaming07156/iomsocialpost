@@ -1,4 +1,4 @@
-import { generateStructuredAiJson } from "@/lib/aiProvider";
+import { generateEditorialContent } from "@/lib/editorialContentService";
 import {
   callAppsScript,
   isBackendConfigured,
@@ -595,42 +595,25 @@ export async function runAutomation(
         const storyLockKey = `lock_story_${story.id}`;
         if (!(await acquirePersistentLock(storyLockKey, executionId, 300000))) continue;
         try {
-          let copy = buildEditorialCaptions(story);
+          const editorial = await generateEditorialContent({
+            title: story.headline,
+            summary: story.summary || story.headline,
+            location: story.location || "Isle of Man",
+            categoryHint: story.category,
+          });
 
-          // Use Groq (primary) or Gemini (optional fallback) when configured
-          if (process.env.GROQ_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim()) {
-            const ai = await generateStructuredAiJson<{
-              social_headline?: string;
-              graphic_description?: string;
-              instagram_caption?: string;
-              tiktok_caption?: string;
-              hashtags?: string[];
-            }>(
-              `Create editorial social copy for InsideTheIOM (Isle of Man). Never mention external publishers or invent facts. End both captions with https://insidetheiom.com.
-Title: ${story.headline}
-Details: ${story.summary}
-Return JSON: {"social_headline": string, "graphic_description": string, "instagram_caption": string, "tiktok_caption": string, "hashtags": string[]}`
-            );
-            if (ai.ok && ai.data) {
-              copy = {
-                headline: ai.data.social_headline
-                  ? sanitizeGraphicText(ai.data.social_headline).slice(0, 110)
-                  : copy.headline,
-                supportingText: ai.data.graphic_description
-                  ? sanitizeGraphicText(ai.data.graphic_description).slice(0, 240)
-                  : copy.supportingText,
-                instagramCaption: ai.data.instagram_caption
-                  ? sanitizePublicCopy(ai.data.instagram_caption, { includeWebsiteCta: true })
-                  : copy.instagramCaption,
-                tiktokCaption: ai.data.tiktok_caption
-                  ? sanitizePublicCopy(ai.data.tiktok_caption, { includeWebsiteCta: true })
-                  : copy.tiktokCaption,
-                hashtags: Array.isArray(ai.data.hashtags)
-                  ? normalizeHashtags(ai.data.hashtags)
-                  : copy.hashtags,
-              };
-            }
+          if (editorial.decision === "REJECT") {
+            continue;
           }
+
+          const copy = {
+            headline: editorial.social_headline,
+            supportingText: editorial.graphic_supporting_text,
+            instagramCaption: editorial.instagram_caption,
+            tiktokCaption: editorial.tiktok_caption,
+            instagramHashtags: editorial.instagram_hashtags,
+            tiktokHashtags: editorial.tiktok_hashtags,
+          };
 
           // Image discovery using existing intelligent selector
           let imageStatusNote = "";
@@ -719,12 +702,14 @@ Return JSON: {"social_headline": string, "graphic_description": string, "instagr
             for (const plat of cfg.schedule.platforms) {
               const captionText =
                 plat === "instagram" ? copy.instagramCaption : copy.tiktokCaption;
+              const tagsForPlatform =
+                plat === "instagram" ? copy.instagramHashtags : copy.tiktokHashtags;
               const upsertRes = await postToAppsScript("upsert_post_for_article", {
                 article_id: story.id,
                 platform: plat.toUpperCase(),
                 headline: copy.headline,
                 caption: captionText,
-                hashtags: copy.hashtags.join(" "),
+                hashtags: tagsForPlatform.join(" "),
                 supporting_text: `${copy.supportingText}${imageStatusNote}`.slice(0, 1000),
                 graphic_url: finalGraphicUrl,
                 status: "NEEDS_REVIEW",

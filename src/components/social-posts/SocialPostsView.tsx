@@ -333,6 +333,62 @@ export function SocialPostsView() {
     }
   };
 
+  const [isGeneratingCopy, setIsGeneratingCopy] = useState(false);
+
+  const handleGenerateEditorialCopy = async () => {
+    const sourceTitle = activeStory?.headline || headlineDraft;
+    const sourceSummary = activeStory?.summary || supportingDraft || captionDraft;
+    if (!sourceTitle.trim()) {
+      notify("Enter a headline or select a story first");
+      return;
+    }
+    setIsGeneratingCopy(true);
+    try {
+      const res = await fetch("/api/studio/generate-copy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: sourceTitle,
+          summary: sourceSummary,
+          location: activeStory?.location || "Isle of Man",
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        social_headline?: string;
+        graphic_supporting_text?: string;
+        instagram_caption?: string;
+        tiktok_caption?: string;
+        instagram_hashtags?: string[];
+        tiktok_hashtags?: string[];
+        provider_used?: string;
+        error?: string;
+      };
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || "Failed to generate copy.");
+      }
+      if (json.social_headline) setHeadlineDraft(json.social_headline);
+      setSupportingDraft(json.graphic_supporting_text || "");
+      if (editorPlatform === "instagram") {
+        if (json.instagram_caption) setCaptionDraft(json.instagram_caption);
+        if (Array.isArray(json.instagram_hashtags)) {
+          setHashtagsDraft(json.instagram_hashtags.join(" "));
+        }
+      } else {
+        if (json.tiktok_caption) setCaptionDraft(json.tiktok_caption);
+        if (Array.isArray(json.tiktok_hashtags)) {
+          setHashtagsDraft(json.tiktok_hashtags.join(" "));
+        }
+      }
+      setGeneratedPng(null);
+      notify("Editorial copy generated", `Provider: ${json.provider_used || "AI"}`);
+    } catch (err) {
+      notify("Copy generation failed", err instanceof Error ? err.message : "Try again.");
+    } finally {
+      setIsGeneratingCopy(false);
+    }
+  };
+
   const handleSaveDraft = async (
     targetStatus: "DRAFT" | "NEEDS_REVIEW" = "DRAFT"
   ) => {
@@ -676,6 +732,15 @@ export function SocialPostsView() {
                     {activePost.status}
                   </Badge>
                 )}
+                <button
+                  type="button"
+                  onClick={handleGenerateEditorialCopy}
+                  disabled={isGeneratingCopy}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+                >
+                  {isGeneratingCopy && <Loader2 className="h-3 w-3 animate-spin" />}
+                  {isGeneratingCopy ? "Writing..." : "Generate Editorial Copy"}
+                </button>
                 <button
                   type="button"
                   onClick={() => setPreviewModalOpen(true)}

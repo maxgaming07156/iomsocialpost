@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { generateStructuredAiJson } from "@/lib/aiProvider";
 import { isBackendConfigured, postToAppsScript } from "@/lib/appsScriptClient";
 import { scoreStoryRelevance } from "@/lib/automationEngine";
 import {
@@ -14,11 +13,8 @@ import {
   isBufferConfigured,
   prepareAndVerifyMediaUrl,
 } from "@/lib/bufferClient";
-import {
-  normalizeHashtags,
-  sanitizeGraphicText,
-  sanitizePublicCopy,
-} from "@/lib/contentSanitizer";
+import { generateEditorialContent } from "@/lib/editorialContentService";
+import { sanitizePublicCopy } from "@/lib/contentSanitizer";
 import { autoSelectArticleImage } from "@/lib/imageSelector";
 import {
   auditPostContent,
@@ -141,73 +137,30 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 2. AI Processing & SEO
+    // 2. AI Processing & SEO (Non-repetitive Editorial + Social SEO Engine)
     if (step === "ai_and_seo" && body.story) {
       const s = body.story;
-      const cleanHeadline = sanitizeGraphicText(s.headline).slice(0, 95);
-      const cleanDesc = sanitizeGraphicText(s.summary || s.headline).slice(0, 170);
-
-      let igCaption = sanitizePublicCopy(
-        `${cleanHeadline}\n\n${cleanDesc}\n\nWhat are your thoughts on this local update?`,
-        { includeWebsiteCta: true }
-      );
-      let ttCaption = sanitizePublicCopy(
-        `${cleanHeadline} — ${cleanDesc}`,
-        { includeWebsiteCta: true }
-      );
-      let hashtags = normalizeHashtags([
-        "#IsleOfMan",
-        "#InsideTheIOM",
-        "#ManxNews",
-      ]);
-      let providerUsed = "Statistical Engine";
-
-      if (process.env.GEMINI_API_KEY?.trim() || process.env.GROQ_API_KEY?.trim()) {
-        const ai = await generateStructuredAiJson<{
-          social_headline?: string;
-          graphic_description?: string;
-          instagram_caption?: string;
-          tiktok_caption?: string;
-          hashtags?: string[];
-        }>(
-          `Create editorial social copy for InsideTheIOM (Isle of Man). Never mention external publishers or invent facts. End both captions with https://insidetheiom.com.
-Title: ${s.headline}
-Details: ${s.summary}
-Return JSON: {"social_headline": string, "graphic_description": string, "instagram_caption": string, "tiktok_caption": string, "hashtags": string[]}`
-        );
-        if (ai.ok && ai.data) {
-          providerUsed = ai.provider;
-          if (ai.data.instagram_caption) {
-            igCaption = sanitizePublicCopy(ai.data.instagram_caption, {
-              includeWebsiteCta: true,
-            });
-          }
-          if (ai.data.tiktok_caption) {
-            ttCaption = sanitizePublicCopy(ai.data.tiktok_caption, {
-              includeWebsiteCta: true,
-            });
-          }
-          if (Array.isArray(ai.data.hashtags)) {
-            hashtags = normalizeHashtags(ai.data.hashtags);
-          }
-        }
-      }
-
-      const templateChoice: "breaking" | "general" | "text-first" =
-        /\b(warning|closed|alert|breaking|freezes|suspended)\b/i.test(s.headline)
-          ? "breaking"
-          : "general";
+      const editorial = await generateEditorialContent({
+        title: s.headline,
+        summary: s.summary || s.headline,
+        location: s.location || "Isle of Man",
+        categoryHint: s.category,
+      });
 
       return NextResponse.json({
         ok: true,
-        providerUsed,
-        templateChoice,
-        headline: cleanHeadline,
-        supportingText: cleanDesc,
-        instagramCaption: igCaption,
-        tiktokCaption: ttCaption,
-        hashtags,
-        seoKeywords: ["Isle of Man news", "InsideTheIOM", "Manx community"],
+        providerUsed: editorial.provider_used,
+        templateChoice: editorial.template_choice,
+        headline: editorial.social_headline,
+        supportingText: editorial.graphic_supporting_text,
+        instagramCaption: editorial.instagram_caption,
+        tiktokCaption: editorial.tiktok_caption,
+        hashtags: editorial.instagram_hashtags,
+        tiktokHashtags: editorial.tiktok_hashtags,
+        seoKeywords: [editorial.primary_keyword, ...editorial.secondary_keywords],
+        storyCategory: editorial.story_category,
+        qualityCheck: editorial.quality_check,
+        regenerated: editorial.regenerated,
       });
     }
 

@@ -190,26 +190,31 @@ STRICT EDITORIAL & BRANDING RULES:
 6. Write in crisp, natural British English like a trusted local newsroom — avoid generic AI openings ("In a recent development", "Exciting news!"), clickbait, exclamation marks, and unnecessary emojis.
 7. Naturally weave in relevant Isle of Man SEO search phrases (e.g., "Isle of Man news", "Isle of Man history", "Manx heritage", "Douglas", "Peel", etc. where genuinely relevant — no keyword stuffing).
 
-PLATFORM REQUIREMENTS:
-- social_headline: Crisp 5–9 word graphic headline for a 1080x1350 news card. No URLs, no hashtags, no publisher names.
-- graphic_description: Concise 1–2 sentence summary (max 160 characters) for the graphic card. Must NOT be a copy of the full social caption. No URLs, no hashtags.
-- instagram_caption: Informative, editorial tone in 2–3 short natural paragraphs. Strong SEO-friendly opening, clear context, engagement prompt, and end with "Read more at insidetheiom.com".
-- tiktok_caption: Distinct from Instagram — shorter, punchier curiosity hook in conversational tone, 1–2 tight sentences, and end with "Full story at insidetheiom.com".
-- hashtags: 8 to 12 relevant hashtags mixing Isle of Man community tags (#IsleOfMan, #InsideTheIOM, #ManxNews), location tags (e.g. #Douglas, #Peel, #Ramsey if relevant), and story-specific subject tags. No duplicates.
+PLATFORM REQUIREMENTS — DO NOT REPEAT TEXT ACROSS FIELDS:
+- social_headline: Crisp 5–12 word editorial graphic headline for a 1080x1350 news card. Rewrite the original headline in natural British English; do NOT copy the source title verbatim or start every headline with "Isle of Man". No URLs, no hashtags, no publisher names.
+- graphic_supporting_text: 0–2 short sentences (max 140 chars) adding ONE useful detail, date, location, or engaging angle NOT already in social_headline. Return "" if nothing useful to add.
+- instagram_caption: Natural British English. Opening hook (must NOT repeat social_headline) + factual context (who/what/where/when/why) + relevant story-tied question where appropriate + varied InsideTheIOM CTA (insidetheiom.com).
+- tiktok_caption: Written INDEPENDENTLY from Instagram — different opening sentence, conversational tone, Isle of Man keywords, natural discussion prompt, end with insidetheiom.com. Never use "You won't believe this!" or "This is HUGE!".
+- primary_keyword & secondary_keywords: Natural Isle of Man social SEO search phrases for this story.
+- instagram_hashtags & tiktok_hashtags: 3 to 6 specific relevant hashtags (always #IsleOfMan and #InsideTheIOM + topic/place tags). NEVER use #FYP, #Viral, or generic spam tags.
 
 RELEVANCE SCORING:
 0-30: Irrelevant | 31-50: Low | 51-69: Moderate | 70-84: Relevant | 85-94: Highly relevant | 95-100: Major Isle of Man news.
 
 RETURN ONLY VALID JSON:
 {
-  "decision": "APPROVE or REJECT",
+  "decision": "APPROVE or REVIEW or REJECT",
   "relevance_score": 0,
-  "reason": "Short editorial explanation",
+  "story_category": "breaking_news | community | events | local_business | tourism_places | politics_government | public_safety | human_interest | opinion_column | sports | history_heritage",
+  "editorial_reason": "Short editorial explanation",
   "social_headline": "Short graphic headline",
-  "graphic_description": "Concise 1-2 sentence graphic summary",
+  "graphic_supporting_text": "Optional distinct detail or empty string",
   "instagram_caption": "Editorial Instagram caption ending with insidetheiom.com",
-  "tiktok_caption": "Punchy, distinct TikTok caption ending with insidetheiom.com",
-  "hashtags": ["#IsleOfMan", "#InsideTheIOM", "#ManxNews"]
+  "tiktok_caption": "Independent conversational TikTok caption ending with insidetheiom.com",
+  "primary_keyword": "Isle of Man search phrase",
+  "secondary_keywords": ["keyword 1", "keyword 2"],
+  "instagram_hashtags": ["#IsleOfMan", "#InsideTheIOM", "#TopicTag"],
+  "tiktok_hashtags": ["#IsleOfMan", "#InsideTheIOM", "#TopicTag"]
 }
 `;
 
@@ -268,31 +273,32 @@ function normalizeHashtags_(rawTags) {
   const seen = {};
   const out = [];
 
+  const spamTags = { '#fyp': 1, '#foryou': 1, '#foryoupage': 1, '#viral': 1, '#trending': 1, '#explorepage': 1 };
   (Array.isArray(rawTags) ? rawTags : []).forEach(function(tag) {
     const t = String(tag || '').trim();
     if (!t) return;
     const formatted = t.charAt(0) === '#' ? t : '#' + t;
     const key = formatted.toLowerCase();
-    if (!seen[key] && out.length < 12) {
+    if (!spamTags[key] && !seen[key] && out.length < 6) {
       seen[key] = true;
       out.push(formatted);
     }
   });
 
-  defaults.forEach(function(defTag) {
-    if (out.length >= 8) return;
+  ['#IsleOfMan', '#InsideTheIOM'].forEach(function(defTag) {
     const key = defTag.toLowerCase();
-    if (!seen[key]) {
+    if (!seen[key] && out.length < 6) {
       seen[key] = true;
-      out.push(defTag);
+      out.unshift(defTag);
     }
   });
 
-  return out.slice(0, 12);
+  return out.slice(0, 6);
 }
 
 function validateSocialResult_(result) {
-  const decision = String(result.decision || '').toUpperCase();
+  let decision = String(result.decision || '').toUpperCase();
+  if (decision === 'REVIEW') decision = 'APPROVE';
   if (!['APPROVE', 'REJECT'].includes(decision)) {
     throw new Error('Invalid AI decision.');
   }
@@ -302,7 +308,8 @@ function validateSocialResult_(result) {
     throw new Error('Invalid relevance score.');
   }
 
-  if (!result.reason) {
+  const reason = result.editorial_reason || result.reason;
+  if (!reason) {
     throw new Error('AI did not provide a decision reason.');
   }
 
@@ -317,7 +324,7 @@ function validateSocialResult_(result) {
     .slice(0, 120);
 
   const cleanGraphicDesc = sanitizePublicCopy_(
-    result.graphic_description || '',
+    result.graphic_supporting_text || result.graphic_description || '',
     false
   )
     .replace(/#\w+/g, '')
@@ -325,16 +332,17 @@ function validateSocialResult_(result) {
 
   const cleanIg = sanitizePublicCopy_(result.instagram_caption || '', true).slice(0, 2200);
   const cleanTt = sanitizePublicCopy_(result.tiktok_caption || '', true).slice(0, 2200);
+  const rawTags = result.instagram_hashtags || result.hashtags || [];
 
   return {
     decision: decision,
     relevance_score: score,
-    reason: String(result.reason).slice(0, 500),
+    reason: String(reason).slice(0, 500),
     social_headline: cleanHeadline,
     graphic_description: cleanGraphicDesc,
     instagram_caption: cleanIg,
     tiktok_caption: cleanTt,
-    hashtags: normalizeHashtags_(result.hashtags)
+    hashtags: normalizeHashtags_(rawTags)
   };
 }
 

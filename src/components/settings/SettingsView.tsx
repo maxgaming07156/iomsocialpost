@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   Rss,
   Cpu,
@@ -10,6 +10,8 @@ import {
   Power,
   AlertCircle,
   AlertTriangle,
+  Database,
+  HardDrive,
 } from "lucide-react";
 import { useStudio } from "@/context/StudioContext";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -22,6 +24,18 @@ import { PublishingControlsSection } from "@/components/settings/PublishingContr
 export function SettingsView() {
   const { mode, settings, toggleNewsSource, updateSettings, notify } =
     useStudio();
+
+  const [storageStatus, setStorageStatus] = useState<{
+    supabase?: { configured: boolean; bucket: string; statusText: string };
+    googleDrive?: { configured: boolean; statusText: string };
+  } | null>(null);
+
+  useEffect(() => {
+    fetch("/api/studio/storage/status")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setStorageStatus(d))
+      .catch(() => null);
+  }, []);
 
   const isLive = mode === "live";
 
@@ -75,6 +89,57 @@ export function SettingsView() {
 
       {/* Buffer Publishing Provider (Active) */}
       <BufferIntegrationSection />
+
+      {/* Media Storage Providers (Supabase Primary + Google Drive Preserved) */}
+      <div className="mb-8 rounded-xl border border-zinc-200 bg-white p-5">
+        <div className="mb-4 flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-semibold text-zinc-950">
+              Media Storage Providers
+            </h3>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              Supabase Storage is the primary provider for 1080 × 1350 graphics. Google Drive is preserved as an optional secondary provider.
+            </p>
+          </div>
+          <Badge variant="dark">Primary: Supabase</Badge>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5">
+            <div className="flex items-center gap-2.5">
+              <Database className="h-4 w-4 text-zinc-900" />
+              <div>
+                <p className="text-xs font-semibold text-zinc-950">
+                  Supabase Storage
+                </p>
+                <p className="text-[11px] text-zinc-500">
+                  Bucket: <code className="font-mono">insidetheiom-media</code>
+                </p>
+              </div>
+            </div>
+            <Badge variant={storageStatus?.supabase?.configured ? "success" : "warning"}>
+              {storageStatus?.supabase?.configured ? "Connected" : "Not Configured"}
+            </Badge>
+          </div>
+
+          <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5">
+            <div className="flex items-center gap-2.5">
+              <HardDrive className="h-4 w-4 text-zinc-400" />
+              <div>
+                <p className="text-xs font-semibold text-zinc-950">
+                  Google Drive
+                </p>
+                <p className="text-[11px] text-zinc-500">
+                  Optional secondary storage (not attempted automatically)
+                </p>
+              </div>
+            </div>
+            <Badge variant={storageStatus?.googleDrive?.configured ? "success" : "muted"}>
+              {storageStatus?.googleDrive?.statusText || "Unavailable — Not configured"}
+            </Badge>
+          </div>
+        </div>
+      </div>
 
       {/* Publishing Engine Controls (Phase 6) */}
       <PublishingControlsSection />

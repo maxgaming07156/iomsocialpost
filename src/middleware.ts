@@ -83,7 +83,8 @@ function isPublicPath(pathname: string): boolean {
   }
 
   // Public media proxy required by Buffer servers to fetch saved 1080x1350 graphics
-  if (pathname.startsWith("/api/studio/media/")) {
+  // Only match /api/studio/media/<fileId> (10+ char IDs), never /library, /upload, or /delete
+  if (/^\/api\/studio\/media\/[a-zA-Z0-9_-]{10,120}(\.(png|jpe?g|webp))?$/i.test(pathname)) {
     return true;
   }
 

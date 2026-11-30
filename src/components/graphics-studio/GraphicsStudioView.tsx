@@ -113,6 +113,18 @@ export function GraphicsStudioView() {
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [isSavingDrive, setIsSavingDrive] = useState(false);
   const [savedDriveUrl, setSavedDriveUrl] = useState<string | null>(null);
+  const [savedDataUrl, setSavedDataUrl] = useState<string | null>(null);
+  const [pendingMetadataRetry, setPendingMetadataRetry] = useState<{
+    storagePath: string;
+    fileName: string;
+    publicUrl: string;
+    mimeType: string;
+    fileSizeBytes: number;
+    mediaId: string;
+    headline: string;
+    articleId: string;
+    postId: string;
+  } | null>(null);
 
   const orderedPosts = useMemo(() => {
     return [...posts].sort((a, b) => {
@@ -392,37 +404,88 @@ export function GraphicsStudioView() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const handleSaveToDrive = async () => {
-    if (!generated || !activePost || mode !== "live") return;
+  const handleSaveToMediaLibrary = async () => {
+    if (!generated) return;
+
+    // Prevent duplicate uploads for the exact same generated PNG
+    if (savedDataUrl === generated.dataUrl && !pendingMetadataRetry) {
+      notify(
+        "Already saved to Media Library",
+        "This exact 1080 × 1350 graphic is already uploaded to Supabase Storage."
+      );
+      return;
+    }
+
     setIsSavingDrive(true);
     setGenerationError(null);
 
     try {
-      const fileName = `insidetheiom-${activePost.id}.png`;
-      const res = await fetch("/api/studio/save-graphic", {
+      const payload = pendingMetadataRetry
+        ? {
+            metadataOnlyRetry: true,
+            ...pendingMetadataRetry,
+          }
+        : {
+            postId: activePost?.id || "",
+            articleId: activeArticleId || "",
+            headline: headline || activeStory?.headline || "InsideTheIOM Graphic",
+            folder: "graphics" as const,
+            dimensions: `${generated.width}×${generated.height}`,
+            imageSource: selectedOnlineImage?.sourceName || "InsideTheIOM Studio",
+            credit: activePhotoCredit || "InsideTheIOM",
+            pngDataUrl: generated.dataUrl,
+          };
+
+      const res = await fetch("/api/studio/media/upload", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          postId: activePost.id,
-          fileName,
-          pngDataUrl: generated.dataUrl,
-        }),
+        body: JSON.stringify(payload),
       });
 
       const json = (await res.json()) as {
         ok?: boolean;
+        supabaseUploaded?: boolean;
+        sheetsSaved?: boolean;
+        mediaId?: string;
+        storagePath?: string;
+        fileName?: string;
+        publicUrl?: string;
         graphicUrl?: string;
+        mimeType?: string;
+        fileSizeBytes?: number;
         error?: string;
       };
 
-      if (!res.ok || !json.ok) {
-        throw new Error(json.error || "Failed to save graphic to Drive.");
+      if (json.supabaseUploaded && !json.sheetsSaved) {
+        // Upload succeeded, but Sheets metadata write failed — preserve file info for retry without re-uploading
+        setPendingMetadataRetry({
+          storagePath: json.storagePath || "",
+          fileName: json.fileName || "",
+          publicUrl: json.publicUrl || json.graphicUrl || "",
+          mimeType: json.mimeType || "image/png",
+          fileSizeBytes: json.fileSizeBytes || 0,
+          mediaId: json.mediaId || "",
+          headline: headline || activeStory?.headline || "InsideTheIOM Graphic",
+          articleId: activeArticleId || "",
+          postId: activePost?.id || "",
+        });
+        setSavedDriveUrl(json.publicUrl || json.graphicUrl || null);
+        throw new Error(
+          json.error ||
+            "Uploaded to Supabase Storage, but Google Sheets MEDIA save failed. Click Retry Sheets Metadata Save."
+        );
       }
 
-      setSavedDriveUrl(json.graphicUrl || null);
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || "Failed to save graphic to Media Library.");
+      }
+
+      setPendingMetadataRetry(null);
+      setSavedDataUrl(generated.dataUrl);
+      setSavedDriveUrl(json.publicUrl || json.graphicUrl || null);
       notify(
-        "Saved to Drive & SOCIAL_POSTS",
-        "graphic_url updated without creating duplicate records."
+        "Saved to Media Library",
+        "Uploaded 1080 × 1350 PNG to Supabase Storage and saved metadata to Google Sheets MEDIA."
       );
       await refreshData();
     } catch (err) {
@@ -825,21 +888,25 @@ export function GraphicsStudioView() {
                     Download PNG
                   </button>
 
-                  {mode === "live" && activePost && (
-                    <button
-                      type="button"
-                      onClick={handleSaveToDrive}
-                      disabled={isSavingDrive}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs font-semibold text-zinc-800 transition hover:bg-zinc-100 disabled:opacity-50"
-                    >
-                      {isSavingDrive ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <CloudUpload className="h-3.5 w-3.5" />
-                      )}
-                      {isSavingDrive ? "Saving..." : "Save to Drive & Sheet"}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={handleSaveToMediaLibrary}
+                    disabled={isSavingDrive}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs font-semibold text-zinc-800 transition hover:bg-zinc-100 disabled:opacity-50"
+                  >
+                    {isSavingDrive ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <CloudUpload className="h-3.5 w-3.5" />
+                    )}
+                    {isSavingDrive
+                      ? "Saving..."
+                      : pendingMetadataRetry
+                        ? "Retry Sheets Metadata Save"
+                        : savedDataUrl === generated.dataUrl
+                          ? "Saved to Media Library"
+                          : "Save to Media Library"}
+                  </button>
                 </div>
               )}
             </div>

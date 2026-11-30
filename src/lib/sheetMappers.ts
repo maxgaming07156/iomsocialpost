@@ -218,25 +218,52 @@ export function mapMediaRows(
       const linkedStory = storiesById.get(articleId);
       const imageUrl = asStr(row.image_url);
       const mediaId = asStr(row.media_id);
+      const storagePath = asStr(row.storage_path);
+      const rawProvider = asStr(row.storage_provider).toUpperCase();
+      const storageProvider: "SUPABASE" | "GOOGLE_DRIVE" | "SHEET" =
+        rawProvider === "SUPABASE"
+          ? "SUPABASE"
+          : rawProvider === "GOOGLE_DRIVE" || imageUrl.includes("drive.google.com")
+            ? "GOOGLE_DRIVE"
+            : "SHEET";
+
+      const fileName =
+        asStr(row.file_name) ||
+        (imageUrl
+          ? imageUrl.split("/").pop()?.split("?")[0] || `${mediaId}.jpg`
+          : `${mediaId}.png`);
+
+      const headline = asStr(row.headline) || linkedStory?.headline || `Media ${mediaId}`;
+      const dimensions = asStr(row.dimensions) || "1080×1350";
+      const uploadStatus = asStr(row.upload_status) || asStr(row.permission_status) || "SAVED";
+      const mediaFolder = storagePath.startsWith("uploads/")
+        ? ("uploads" as const)
+        : storagePath.startsWith("news-images/")
+          ? ("news-images" as const)
+          : ("graphics" as const);
 
       return {
         id: mediaId,
-        fileName: imageUrl
-          ? imageUrl.split("/").pop()?.split("?")[0] || `${mediaId}.jpg`
-          : `${mediaId}.png`,
-        title: linkedStory?.headline || `Media ${mediaId}`,
+        fileName,
+        title: headline,
         category: linkedStory?.source || asStr(row.image_source, "Media"),
         templateType: "editorial" as const,
         platformFormat: "1080×1350 (4:5)" as const,
         storyId: articleId,
-        storyHeadline: linkedStory?.headline || `Article ${articleId}`,
+        storyHeadline: linkedStory?.headline || asStr(row.headline) || `Article ${articleId}`,
         createdAt: asStr(row.created_at) || new Date().toISOString(),
-        fileSize: asStr(row.permission_status, "Sheet Record"),
+        fileSize: asStr(row.file_size) || asStr(row.permission_status, "Sheet Record"),
         accentTone: "obsidian" as const,
         imageUrl: imageUrl || undefined,
         imageSource: asStr(row.image_source) || undefined,
         permissionStatus: asStr(row.permission_status) || undefined,
         credit: asStr(row.credit) || undefined,
+        storagePath: storagePath || undefined,
+        storageProvider,
+        dimensions,
+        uploadStatus,
+        mimeType: asStr(row.mime_type) || undefined,
+        mediaFolder,
       };
     })
     .reverse();

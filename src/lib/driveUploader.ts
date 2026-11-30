@@ -18,6 +18,51 @@ interface DriveUploadError {
   error: string;
 }
 
+export interface GoogleDriveStatus {
+  configured: boolean;
+  statusText: string;
+  folderConfigured: boolean;
+  oauthConfigured: boolean;
+  serviceAccountConfigured: boolean;
+}
+
+export function isGoogleDriveConfigured(): boolean {
+  const folderId = process.env.GOOGLE_DRIVE_GRAPHICS_FOLDER_ID?.trim();
+  const hasOAuth = Boolean(
+    process.env.GOOGLE_DRIVE_CLIENT_ID?.trim() &&
+      process.env.GOOGLE_DRIVE_CLIENT_SECRET?.trim() &&
+      process.env.GOOGLE_DRIVE_REFRESH_TOKEN?.trim()
+  );
+  const hasSa = Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim());
+  return Boolean(folderId && (hasOAuth || hasSa));
+}
+
+export function getGoogleDriveStatus(): GoogleDriveStatus {
+  const folderConfigured = Boolean(
+    process.env.GOOGLE_DRIVE_GRAPHICS_FOLDER_ID?.trim()
+  );
+  const oauthConfigured = Boolean(
+    process.env.GOOGLE_DRIVE_CLIENT_ID?.trim() &&
+      process.env.GOOGLE_DRIVE_CLIENT_SECRET?.trim() &&
+      process.env.GOOGLE_DRIVE_REFRESH_TOKEN?.trim()
+  );
+  const serviceAccountConfigured = Boolean(
+    process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim()
+  );
+  const configured =
+    folderConfigured && (oauthConfigured || serviceAccountConfigured);
+
+  return {
+    configured,
+    statusText: configured
+      ? "Configured (Optional Secondary)"
+      : "Unavailable — Not configured",
+    folderConfigured,
+    oauthConfigured,
+    serviceAccountConfigured,
+  };
+}
+
 function getFolderId(): string {
   const id = process.env.GOOGLE_DRIVE_GRAPHICS_FOLDER_ID?.trim();
   if (!id) {

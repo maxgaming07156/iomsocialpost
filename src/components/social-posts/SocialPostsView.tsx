@@ -389,10 +389,10 @@ export function SocialPostsView() {
       });
       const json = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !json.ok) {
-        notify("Save to Drive failed", json.error || "Apps Script error");
+        notify("Save to Media Library failed", json.error || "Storage error");
         return;
       }
-      notify("Graphic saved to Drive & SOCIAL_POSTS");
+      notify("Graphic saved to Media Library & SOCIAL_POSTS");
       await refreshData();
     } finally {
       setIsSavingDrive(false);

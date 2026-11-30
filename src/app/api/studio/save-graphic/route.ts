@@ -1,26 +1,28 @@
 /**
  * POST /api/studio/save-graphic
  *
- * Uploads a branded 1080×1350 PNG/JPEG directly to Google Drive
- * using a Service Account (no Apps Script DriveApp needed).
- * Also records the graphic_url in SOCIAL_POSTS via Apps Script.
+ * Uploads a branded 1080×1350 PNG/JPEG to Supabase Storage (`insidetheiom-media`)
+ * as the primary storage provider, then records the URL in SOCIAL_POSTS and MEDIA
+ * via Apps Script.
+ *
+ * Does NOT attempt automatic Google Drive uploads (Drive is preserved as an optional
+ * secondary provider when configured manually).
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { uploadGraphicToDrive } from "@/lib/driveUploader";
+import { uploadToSupabaseStorage } from "@/lib/supabaseStorage";
 import { isBackendConfigured, postToAppsScript } from "@/lib/appsScriptClient";
 
 export const dynamic = "force-dynamic";
 
-function getPublicOrigin(req: NextRequest): string {
-  const fwdHost = req.headers.get("x-forwarded-host");
-  const fwdProto = req.headers.get("x-forwarded-proto") || "https";
-  if (fwdHost) return `${fwdProto}://${fwdHost}`;
-  return req.nextUrl.origin;
-}
-
 export async function POST(req: NextRequest) {
-  let body: { postId?: string; fileName?: string; pngDataUrl?: string };
+  let body: {
+    postId?: string;
+    articleId?: string;
+    headline?: string;
+    fileName?: string;
+    pngDataUrl?: string;
+  };
   try {
     body = await req.json();
   } catch {
@@ -31,13 +33,12 @@ export async function POST(req: NextRequest) {
   }
 
   const postId = String(body.postId || "").trim();
-  const fileName = String(body.fileName || "").trim();
+  const articleId = String(body.articleId || "").trim();
+  const headline = String(body.headline || postId || "InsideTheIOM Graphic").trim();
   const dataUrl = String(body.pngDataUrl || "").trim();
 
-  const isPng = dataUrl.startsWith("data:image/png;base64,");
-  const isJpeg = dataUrl.startsWith("data:image/jpeg;base64,");
-
-  if (!postId || (!isPng && !isJpeg)) {
+  const match = dataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,(.+)$/);
+  if (!postId || !match) {
     return NextResponse.json(
       {
         ok: false,
@@ -47,22 +48,16 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const mimeType: "image/png" | "image/jpeg" = isJpeg
-    ? "image/jpeg"
-    : "image/png";
-  const ext = isJpeg ? "jpg" : "png";
-  const base64Data = dataUrl.replace(/^data:image\/(?:png|jpeg);base64,/, "");
-  const origin = getPublicOrigin(req);
-  const resolvedFileName =
-    fileName || `insidetheiom-${postId}.${ext}`;
+  const mimeType = match[1];
+  const buffer = Buffer.from(match[2], "base64");
 
-  // ── Step 1: Upload to Google Drive via Service Account ───────────────────
-  const uploadResult = await uploadGraphicToDrive({
-    base64Data,
+  // ── Step 1: Upload to Supabase Storage (Primary Provider) ────────────────
+  const uploadResult = await uploadToSupabaseStorage({
+    buffer,
     mimeType,
-    fileName: resolvedFileName,
-    postId,
-    origin,
+    folder: "graphics",
+    headline,
+    uniqueId: postId,
   });
 
   if (!uploadResult.ok) {
@@ -72,19 +67,36 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const { fileId, driveUrl, publicUrl } = uploadResult;
+  const { storagePath, fileName, publicUrl, fileSizeBytes } = uploadResult;
+  const mediaId = `MED_${postId}`;
 
-  // ── Step 2: Record graphic_url in SOCIAL_POSTS via Apps Script ───────────
-  // This is best-effort — the Drive upload already succeeded.
+  // ── Step 2: Record graphic_url in SOCIAL_POSTS & MEDIA tab via Apps Script ─
+  let sheetsSaved = false;
   if (isBackendConfigured()) {
     try {
       await postToAppsScript("update_post_graphic", {
         post_id: postId,
-        graphic_url: driveUrl,
+        graphic_url: publicUrl,
         public_url: publicUrl,
       });
+      const mediaRes = await postToAppsScript("save_media_record", {
+        media_id: mediaId,
+        article_id: articleId,
+        file_name: fileName,
+        storage_path: storagePath,
+        image_url: publicUrl,
+        headline,
+        dimensions: "1080×1350",
+        storage_provider: "SUPABASE",
+        upload_status: "UPLOADED",
+        image_source: "InsideTheIOM Studio",
+        permission_status: "OWNED",
+        credit: "InsideTheIOM",
+        file_size: `${Math.max(1, Math.round(fileSizeBytes / 1024))} KB`,
+        mime_type: mimeType,
+      });
+      sheetsSaved = mediaRes.ok;
     } catch (err) {
-      // Non-fatal: Drive upload succeeded; Sheets update can be retried.
       console.warn("[save-graphic] Sheets update failed (non-fatal):", err);
     }
   }
@@ -92,8 +104,12 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({
     ok: true,
     postId,
-    fileId,
+    mediaId,
+    storagePath,
+    fileName,
     graphicUrl: publicUrl,
-    driveUrl,
+    publicUrl,
+    storageProvider: "SUPABASE",
+    sheetsSaved,
   });
 }

@@ -81,6 +81,12 @@ export interface MediaAsset {
   imageSource?: string;
   permissionStatus?: string;
   credit?: string;
+  storagePath?: string;
+  storageProvider?: "SUPABASE" | "GOOGLE_DRIVE" | "SHEET";
+  dimensions?: string;
+  uploadStatus?: string;
+  mimeType?: string;
+  mediaFolder?: "graphics" | "uploads" | "news-images";
 }
 
 export interface QueueItem {

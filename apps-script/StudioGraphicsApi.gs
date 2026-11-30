@@ -49,6 +49,10 @@ function doPost(e) {
         return handleSaveGraphic_(payload);
       case 'update_post_graphic':
         return handleUpdatePostGraphic_(payload);
+      case 'save_media_record':
+        return handleSaveMediaRecord_(payload);
+      case 'delete_media_record':
+        return handleDeleteMediaRecord_(payload);
       case 'update_post':
         return handleUpdatePost_(payload);
       case 'upsert_post_for_article':
@@ -179,6 +183,104 @@ function handleUpdatePostGraphic_(payload) {
     post_id: postId,
     graphic_url: graphicUrl
   });
+}
+
+function handleSaveMediaRecord_(payload) {
+  var sheet = getSheet_('MEDIA');
+  var colMap = ensureColumns_(sheet, [
+    'media_id',
+    'article_id',
+    'file_name',
+    'storage_path',
+    'image_url',
+    'headline',
+    'dimensions',
+    'storage_provider',
+    'upload_status',
+    'image_source',
+    'permission_status',
+    'credit',
+    'file_size',
+    'mime_type',
+    'created_at',
+    'updated_at'
+  ]);
+
+  var mediaId = String(payload.media_id || '').trim() || ('MED_' + Date.now());
+  var storagePath = String(payload.storage_path || '').trim();
+  var now = new Date();
+
+  // Check for existing row by media_id or storage_path to avoid duplicates
+  var rowIdx = findRowIndexByValue_(sheet, colMap.media_id, mediaId);
+  if (rowIdx === -1 && storagePath && colMap.storage_path !== undefined) {
+    rowIdx = findRowIndexByValue_(sheet, colMap.storage_path, storagePath);
+  }
+
+  if (rowIdx === -1) {
+    var totalCols = sheet.getLastColumn();
+    var newRow = [];
+    for (var i = 0; i < totalCols; i++) newRow.push('');
+    if (colMap.media_id !== undefined) newRow[colMap.media_id] = mediaId;
+    if (colMap.article_id !== undefined) newRow[colMap.article_id] = String(payload.article_id || '');
+    if (colMap.file_name !== undefined) newRow[colMap.file_name] = String(payload.file_name || '');
+    if (colMap.storage_path !== undefined) newRow[colMap.storage_path] = storagePath;
+    if (colMap.image_url !== undefined) newRow[colMap.image_url] = String(payload.image_url || '');
+    if (colMap.headline !== undefined) newRow[colMap.headline] = String(payload.headline || '').slice(0, 240);
+    if (colMap.dimensions !== undefined) newRow[colMap.dimensions] = String(payload.dimensions || '1080×1350');
+    if (colMap.storage_provider !== undefined) newRow[colMap.storage_provider] = String(payload.storage_provider || 'SUPABASE');
+    if (colMap.upload_status !== undefined) newRow[colMap.upload_status] = String(payload.upload_status || 'UPLOADED');
+    if (colMap.image_source !== undefined) newRow[colMap.image_source] = String(payload.image_source || 'InsideTheIOM Studio');
+    if (colMap.permission_status !== undefined) newRow[colMap.permission_status] = String(payload.permission_status || 'OWNED');
+    if (colMap.credit !== undefined) newRow[colMap.credit] = String(payload.credit || 'InsideTheIOM');
+    if (colMap.file_size !== undefined) newRow[colMap.file_size] = String(payload.file_size || '');
+    if (colMap.mime_type !== undefined) newRow[colMap.mime_type] = String(payload.mime_type || 'image/png');
+    if (colMap.created_at !== undefined) newRow[colMap.created_at] = now;
+    if (colMap.updated_at !== undefined) newRow[colMap.updated_at] = now;
+    sheet.appendRow(newRow);
+  } else {
+    if (colMap.article_id !== undefined && payload.article_id !== undefined) sheet.getRange(rowIdx, colMap.article_id + 1).setValue(String(payload.article_id));
+    if (colMap.file_name !== undefined && payload.file_name !== undefined) sheet.getRange(rowIdx, colMap.file_name + 1).setValue(String(payload.file_name));
+    if (colMap.storage_path !== undefined && storagePath) sheet.getRange(rowIdx, colMap.storage_path + 1).setValue(storagePath);
+    if (colMap.image_url !== undefined && payload.image_url !== undefined) sheet.getRange(rowIdx, colMap.image_url + 1).setValue(String(payload.image_url));
+    if (colMap.headline !== undefined && payload.headline !== undefined) sheet.getRange(rowIdx, colMap.headline + 1).setValue(String(payload.headline).slice(0, 240));
+    if (colMap.dimensions !== undefined && payload.dimensions !== undefined) sheet.getRange(rowIdx, colMap.dimensions + 1).setValue(String(payload.dimensions));
+    if (colMap.storage_provider !== undefined && payload.storage_provider !== undefined) sheet.getRange(rowIdx, colMap.storage_provider + 1).setValue(String(payload.storage_provider));
+    if (colMap.upload_status !== undefined) sheet.getRange(rowIdx, colMap.upload_status + 1).setValue(String(payload.upload_status || 'UPLOADED'));
+    if (colMap.file_size !== undefined && payload.file_size !== undefined) sheet.getRange(rowIdx, colMap.file_size + 1).setValue(String(payload.file_size));
+    if (colMap.mime_type !== undefined && payload.mime_type !== undefined) sheet.getRange(rowIdx, colMap.mime_type + 1).setValue(String(payload.mime_type));
+    if (colMap.updated_at !== undefined) sheet.getRange(rowIdx, colMap.updated_at + 1).setValue(now);
+  }
+
+  log_('INFO', 'MEDIA', 'Saved MEDIA record ' + mediaId, storagePath || String(payload.image_url || ''));
+  return studioPostJson_({
+    ok: true,
+    media_id: mediaId,
+    storage_path: storagePath
+  });
+}
+
+function handleDeleteMediaRecord_(payload) {
+  var sheet = getSheet_('MEDIA');
+  var colMap = ensureColumns_(sheet, ['media_id', 'storage_path', 'upload_status', 'updated_at']);
+  var mediaId = String(payload.media_id || '').trim();
+  var storagePath = String(payload.storage_path || '').trim();
+
+  var rowIdx = -1;
+  if (mediaId && colMap.media_id !== undefined) {
+    rowIdx = findRowIndexByValue_(sheet, colMap.media_id, mediaId);
+  }
+  if (rowIdx === -1 && storagePath && colMap.storage_path !== undefined) {
+    rowIdx = findRowIndexByValue_(sheet, colMap.storage_path, storagePath);
+  }
+
+  if (rowIdx === -1) {
+    return studioPostJson_({ ok: true, deleted: false, message: 'No matching MEDIA row found.' });
+  }
+
+  // Delete row cleanly so Media Library stays in sync
+  sheet.deleteRow(rowIdx);
+  log_('INFO', 'MEDIA', 'Deleted MEDIA record', mediaId || storagePath);
+  return studioPostJson_({ ok: true, deleted: true });
 }
 
 /* =====================================================

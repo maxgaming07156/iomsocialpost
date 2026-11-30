@@ -7,10 +7,49 @@ interface AiCallResult {
   error?: string;
 }
 
+export interface AiStructuredResult<T> {
+  ok: boolean;
+  provider: AiProviderUsed;
+  status: "success" | "unconfigured" | "error";
+  data?: T;
+  note: string | null;
+}
+
+function readServerEnvKey(name: "GROQ_API_KEY" | "GEMINI_API_KEY"): string {
+  const raw = process.env[name]?.trim() || "";
+  // Strip accidental surrounding quotes if pasted with quotes in Vercel env UI
+  return raw.replace(/^["']|["']$/g, "").trim();
+}
+
+export function getAiKeyPresence(): {
+  groqConfigured: boolean;
+  geminiConfigured: boolean;
+} {
+  return {
+    groqConfigured: Boolean(readServerEnvKey("GROQ_API_KEY")),
+    geminiConfigured: Boolean(readServerEnvKey("GEMINI_API_KEY")),
+  };
+}
+
+function extractJsonObject(raw: string): string {
+  const cleaned = raw.replace(/^```json\s*|\s*```$/gi, "").trim();
+  if (cleaned.startsWith("{") && cleaned.endsWith("}")) return cleaned;
+  const first = cleaned.indexOf("{");
+  const last = cleaned.lastIndexOf("}");
+  if (first !== -1 && last > first) {
+    return cleaned.slice(first, last + 1);
+  }
+  return cleaned;
+}
+
 async function callGemini(prompt: string): Promise<AiCallResult> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = readServerEnvKey("GEMINI_API_KEY");
   if (!apiKey) {
-    return { ok: false, provider: "Statistical Engine", error: "GEMINI_API_KEY not configured." };
+    return {
+      ok: false,
+      provider: "Statistical Engine",
+      error: "GEMINI_API_KEY not configured.",
+    };
   }
 
   const controller = new AbortController();
@@ -32,7 +71,13 @@ async function callGemini(prompt: string): Promise<AiCallResult> {
       }
     );
     if (!res.ok) {
-      return { ok: false, provider: "Gemini", error: `Gemini HTTP ${res.status}` };
+      const detail =
+        res.status === 401 || res.status === 403
+          ? "authentication failed (invalid GEMINI_API_KEY)"
+          : res.status === 429
+            ? "rate limit exceeded"
+            : `HTTP ${res.status}`;
+      return { ok: false, provider: "Gemini", error: `Gemini ${detail}` };
     }
     const json = (await res.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
@@ -46,7 +91,12 @@ async function callGemini(prompt: string): Promise<AiCallResult> {
     return {
       ok: false,
       provider: "Gemini",
-      error: err instanceof Error ? err.message : "Gemini request failed.",
+      error:
+        err instanceof Error && err.name === "AbortError"
+          ? "Gemini request timed out."
+          : err instanceof Error
+            ? err.message
+            : "Gemini network request failed.",
     };
   } finally {
     clearTimeout(timer);
@@ -54,9 +104,13 @@ async function callGemini(prompt: string): Promise<AiCallResult> {
 }
 
 async function callGroq(prompt: string): Promise<AiCallResult> {
-  const apiKey = process.env.GROQ_API_KEY?.trim();
+  const apiKey = readServerEnvKey("GROQ_API_KEY");
   if (!apiKey) {
-    return { ok: false, provider: "Statistical Engine", error: "GROQ_API_KEY not configured." };
+    return {
+      ok: false,
+      provider: "Statistical Engine",
+      error: "GROQ_API_KEY not configured.",
+    };
   }
 
   const controller = new AbortController();
@@ -72,6 +126,7 @@ async function callGroq(prompt: string): Promise<AiCallResult> {
       body: JSON.stringify({
         model: "llama-3.3-70b-versatile",
         temperature: 0.3,
+        response_format: { type: "json_object" },
         messages: [
           {
             role: "system",
@@ -83,7 +138,20 @@ async function callGroq(prompt: string): Promise<AiCallResult> {
       }),
     });
     if (!res.ok) {
-      return { ok: false, provider: "Groq", error: `Groq HTTP ${res.status}` };
+      let apiMsg = "";
+      try {
+        const errJson = (await res.json()) as { error?: { message?: string } };
+        apiMsg = errJson?.error?.message ? ` (${errJson.error.message})` : "";
+      } catch {
+        // ignore body parse errors
+      }
+      const detail =
+        res.status === 401 || res.status === 403
+          ? `authentication failed — check GROQ_API_KEY${apiMsg}`
+          : res.status === 429
+            ? `rate limit exceeded${apiMsg}`
+            : `HTTP ${res.status}${apiMsg}`;
+      return { ok: false, provider: "Groq", error: `Groq ${detail}` };
     }
     const json = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
@@ -97,7 +165,12 @@ async function callGroq(prompt: string): Promise<AiCallResult> {
     return {
       ok: false,
       provider: "Groq",
-      error: err instanceof Error ? err.message : "Groq request failed.",
+      error:
+        err instanceof Error && err.name === "AbortError"
+          ? "Groq request timed out."
+          : err instanceof Error
+            ? err.message
+            : "Groq network request failed.",
     };
   } finally {
     clearTimeout(timer);
@@ -106,47 +179,68 @@ async function callGroq(prompt: string): Promise<AiCallResult> {
 
 export async function generateStructuredAiJson<T>(
   prompt: string
-): Promise<{
-  ok: boolean;
-  provider: AiProviderUsed;
-  data?: T;
-  note: string | null;
-}> {
-  // Prefer Groq (available in production) and use Gemini as optional fallback
-  const groq = await callGroq(prompt);
-  if (groq.ok && groq.text) {
-    try {
-      const cleaned = groq.text.replace(/^```json\s*|\s*```$/g, "").trim();
-      return {
-        ok: true,
-        provider: "Groq",
-        data: JSON.parse(cleaned) as T,
-        note: null,
-      };
-    } catch {
-      // fall through to Gemini
+): Promise<AiStructuredResult<T>> {
+  const { groqConfigured, geminiConfigured } = getAiKeyPresence();
+
+  if (!groqConfigured && !geminiConfigured) {
+    return {
+      ok: false,
+      provider: "Statistical Engine",
+      status: "unconfigured",
+      note: "Neither GROQ_API_KEY nor GEMINI_API_KEY is configured on the Next.js server; using Statistical Engine.",
+    };
+  }
+
+  const errors: string[] = [];
+
+  // Prefer Groq (configured in production) and use Gemini as optional fallback
+  if (groqConfigured) {
+    const groq = await callGroq(prompt);
+    if (groq.ok && groq.text) {
+      try {
+        const parsed = JSON.parse(extractJsonObject(groq.text)) as T;
+        return {
+          ok: true,
+          provider: "Groq",
+          status: "success",
+          data: parsed,
+          note: "Analysis generated by Groq AI (llama-3.3-70b-versatile).",
+        };
+      } catch {
+        errors.push("Groq returned invalid JSON.");
+      }
+    } else if (groq.error) {
+      errors.push(groq.error);
     }
   }
 
-  const gemini = await callGemini(prompt);
-  if (gemini.ok && gemini.text) {
-    try {
-      const cleaned = gemini.text.replace(/^```json\s*|\s*```$/g, "").trim();
-      return {
-        ok: true,
-        provider: "Gemini",
-        data: JSON.parse(cleaned) as T,
-        note: groq.error ? `Groq unavailable (${groq.error}); used Gemini fallback.` : null,
-      };
-    } catch {
-      // fall through to deterministic statistical engine
+  if (geminiConfigured) {
+    const gemini = await callGemini(prompt);
+    if (gemini.ok && gemini.text) {
+      try {
+        const parsed = JSON.parse(extractJsonObject(gemini.text)) as T;
+        return {
+          ok: true,
+          provider: "Gemini",
+          status: "success",
+          data: parsed,
+          note:
+            errors.length > 0
+              ? `Groq unavailable (${errors.join("; ")}); used Gemini AI fallback.`
+              : "Analysis generated by Gemini AI (gemini-2.0-flash).",
+        };
+      } catch {
+        errors.push("Gemini returned invalid JSON.");
+      }
+    } else if (gemini.error) {
+      errors.push(gemini.error);
     }
   }
 
   return {
     ok: false,
     provider: "Statistical Engine",
-    note:
-      "GROQ_API_KEY / GEMINI_API_KEY not configured on Next.js server; using deterministic statistical analysis.",
+    status: "error",
+    note: `AI provider configured, but request failed (${errors.join(" | ") || "unknown error"}). Using Statistical Engine fallback.`,
   };
 }

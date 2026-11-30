@@ -1,4 +1,4 @@
-import { generateStructuredAiJson } from "@/lib/aiProvider";
+import { generateStructuredAiJson, getAiKeyPresence } from "@/lib/aiProvider";
 import { getAnalyticsReport } from "@/lib/analyticsService";
 import {
   callAppsScript,
@@ -360,7 +360,8 @@ export async function getContentIntelligenceReport(options?: {
     ],
   };
 
-  if (process.env.GEMINI_API_KEY?.trim() || process.env.GROQ_API_KEY?.trim()) {
+  const { groqConfigured, geminiConfigured } = getAiKeyPresence();
+  if (groqConfigured || geminiConfigured) {
     const aiPrompt = `You are InsideTheIOM Studio's Content Strategist.
 Analyse ONLY this real data (never invent numbers or external news):
 - Date range: ${analytics.filters.startDate} to ${analytics.filters.endDate}
@@ -405,7 +406,7 @@ Return JSON with keys:
     }
   } else {
     aiFallbackNote =
-      "No GEMINI_API_KEY or GROQ_API_KEY configured on Next.js server; displaying Statistical Engine analysis grounded in actual Buffer & Google Sheets metrics.";
+      "Neither GROQ_API_KEY nor GEMINI_API_KEY is configured on Next.js server; displaying Statistical Engine analysis grounded in actual Buffer & Google Sheets metrics.";
   }
 
   const payload: ContentIntelligencePayload = {

@@ -197,7 +197,14 @@ export function ContentIntelligenceView() {
         description="Data-grounded editorial strategy combining real Buffer performance, Google Sheets history, and Gemini/Groq analysis."
         action={
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="dark">Provider: {data.meta.provider}</Badge>
+            <Badge variant={data.meta.provider === "Statistical Engine" ? "outline" : "dark"}>
+              Provider:{" "}
+              {data.meta.provider === "Groq"
+                ? "Groq AI"
+                : data.meta.provider === "Gemini"
+                  ? "Gemini AI"
+                  : "Statistical Engine"}
+            </Badge>
             <button
               type="button"
               onClick={() => loadIntelligence(true)}
@@ -242,7 +249,13 @@ export function ContentIntelligenceView() {
           </span>
         </div>
         {data.meta.aiFallbackNote && (
-          <p className="mt-2 text-[11px] text-amber-300">
+          <p
+            className={`mt-2 text-[11px] ${
+              data.meta.provider === "Statistical Engine"
+                ? "text-amber-300"
+                : "text-emerald-300"
+            }`}
+          >
             {data.meta.aiFallbackNote}
           </p>
         )}

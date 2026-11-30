@@ -53,6 +53,8 @@ function doPost(e) {
         return handleSaveMediaRecord_(payload);
       case 'delete_media_record':
         return handleDeleteMediaRecord_(payload);
+      case 'save_discovered_news':
+        return handleSaveDiscoveredNews_(payload);
       case 'update_post':
         return handleUpdatePost_(payload);
       case 'upsert_post_for_article':
@@ -283,6 +285,92 @@ function handleDeleteMediaRecord_(payload) {
   return studioPostJson_({ ok: true, deleted: true });
 }
 
+function handleSaveDiscoveredNews_(payload) {
+  var items = Array.isArray(payload.items) ? payload.items : [];
+  if (items.length === 0) {
+    return studioPostJson_({ ok: true, saved_count: 0, skipped_count: 0, items: [] });
+  }
+
+  var sheet = getSheet_('NEWS');
+  var colMap = ensureColumns_(sheet, [
+    'article_id',
+    'source_id',
+    'source_name',
+    'original_title',
+    'description',
+    'source_url',
+    'image_url',
+    'published_at',
+    'discovered_at',
+    'relevance_score',
+    'status'
+  ]);
+
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  var existingUrls = {};
+  var existingTitles = {};
+
+  if (lastRow >= 2) {
+    var existing = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+    for (var r = 0; r < existing.length; r++) {
+      var u = colMap.source_url !== undefined ? String(existing[r][colMap.source_url] || '').trim().toLowerCase() : '';
+      var t = colMap.original_title !== undefined ? String(existing[r][colMap.original_title] || '').trim().toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ') : '';
+      if (u) existingUrls[u] = true;
+      if (t) existingTitles[t] = true;
+    }
+  }
+
+  var savedItems = [];
+  var skippedCount = 0;
+  var nowIso = new Date().toISOString();
+
+  for (var i = 0; i < items.length; i++) {
+    var item = items[i] || {};
+    var title = String(item.original_title || '').trim();
+    var sourceUrl = String(item.source_url || '').trim();
+    if (!title || !sourceUrl) {
+      skippedCount++;
+      continue;
+    }
+
+    var normUrl = sourceUrl.toLowerCase();
+    var normTitle = title.toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
+    if (existingUrls[normUrl] || existingTitles[normTitle]) {
+      skippedCount++;
+      continue;
+    }
+
+    existingUrls[normUrl] = true;
+    existingTitles[normTitle] = true;
+
+    var articleId = String(item.article_id || '').trim() || ('ART_' + Date.now() + '_' + i);
+    var newRow = new Array(lastCol).fill('');
+    if (colMap.article_id !== undefined) newRow[colMap.article_id] = articleId;
+    if (colMap.source_id !== undefined) newRow[colMap.source_id] = String(item.source_id || 'RSS');
+    if (colMap.source_name !== undefined) newRow[colMap.source_name] = String(item.source_name || 'Unknown');
+    if (colMap.original_title !== undefined) newRow[colMap.original_title] = title.slice(0, 260);
+    if (colMap.description !== undefined) newRow[colMap.description] = String(item.description || '').slice(0, 1500);
+    if (colMap.source_url !== undefined) newRow[colMap.source_url] = sourceUrl;
+    if (colMap.image_url !== undefined) newRow[colMap.image_url] = String(item.image_url || '');
+    if (colMap.published_at !== undefined) newRow[colMap.published_at] = String(item.published_at || nowIso);
+    if (colMap.discovered_at !== undefined) newRow[colMap.discovered_at] = String(item.discovered_at || nowIso);
+    if (colMap.relevance_score !== undefined) newRow[colMap.relevance_score] = Number(item.relevance_score || 0);
+    if (colMap.status !== undefined) newRow[colMap.status] = String(item.status || 'NEW');
+
+    sheet.appendRow(newRow);
+    savedItems.push({ article_id: articleId, original_title: title, source_url: sourceUrl });
+  }
+
+  log_('INFO', 'DISCOVERY', 'Saved ' + savedItems.length + ' new RSS story(ies) to NEWS', 'Skipped duplicates: ' + skippedCount);
+  return studioPostJson_({
+    ok: true,
+    saved_count: savedItems.length,
+    skipped_count: skippedCount,
+    items: savedItems
+  });
+}
+
 /* =====================================================
    2. UPDATE / UPSERT SOCIAL POST (PHASE 4)
 ===================================================== */
@@ -312,6 +400,9 @@ function handleUpdatePost_(payload) {
   }
   if (payload.supporting_text !== undefined) {
     sheet.getRange(rowIdx, colMap.supporting_text + 1).setValue(String(payload.supporting_text).slice(0, 1000));
+  }
+  if (payload.graphic_url !== undefined) {
+    sheet.getRange(rowIdx, colMap.graphic_url + 1).setValue(String(payload.graphic_url).trim());
   }
   if (payload.status !== undefined) {
     var nextStatus = String(payload.status).trim().toUpperCase();
@@ -366,6 +457,7 @@ function handleUpsertPostForArticle_(payload) {
   var caption = String(payload.caption || '').slice(0, 2200);
   var hashtags = String(payload.hashtags || '').slice(0, 500);
   var supportingText = String(payload.supporting_text || '').slice(0, 1000);
+  var graphicUrl = String(payload.graphic_url || '').trim();
   var status = String(payload.status || 'DRAFT').trim().toUpperCase();
   if (!ALLOWED_POST_STATUSES[status]) {
     status = 'DRAFT';
@@ -378,6 +470,9 @@ function handleUpsertPostForArticle_(payload) {
     sheet.getRange(existingRowIdx, colMap.caption + 1).setValue(caption);
     sheet.getRange(existingRowIdx, colMap.hashtags + 1).setValue(hashtags);
     sheet.getRange(existingRowIdx, colMap.supporting_text + 1).setValue(supportingText);
+    if (graphicUrl) {
+      sheet.getRange(existingRowIdx, colMap.graphic_url + 1).setValue(graphicUrl);
+    }
     sheet.getRange(existingRowIdx, colMap.status + 1).setValue(status);
     sheet.getRange(existingRowIdx, colMap.updated_at + 1).setValue(now);
 
@@ -393,7 +488,7 @@ function handleUpsertPostForArticle_(payload) {
   newRow[colMap.caption] = caption;
   newRow[colMap.headline] = headline;
   newRow[colMap.hashtags] = hashtags;
-  newRow[colMap.graphic_url] = '';
+  newRow[colMap.graphic_url] = graphicUrl;
   newRow[colMap.status] = status;
   newRow[colMap.created_at] = now;
   newRow[colMap.supporting_text] = supportingText;

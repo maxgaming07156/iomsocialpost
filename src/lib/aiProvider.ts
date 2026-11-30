@@ -112,16 +112,7 @@ export async function generateStructuredAiJson<T>(
   data?: T;
   note: string | null;
 }> {
-  const gemini = await callGemini(prompt);
-  if (gemini.ok && gemini.text) {
-    try {
-      const cleaned = gemini.text.replace(/^```json\s*|\s*```$/g, "").trim();
-      return { ok: true, provider: "Gemini", data: JSON.parse(cleaned) as T, note: null };
-    } catch {
-      // fall through to Groq
-    }
-  }
-
+  // Prefer Groq (available in production) and use Gemini as optional fallback
   const groq = await callGroq(prompt);
   if (groq.ok && groq.text) {
     try {
@@ -130,7 +121,22 @@ export async function generateStructuredAiJson<T>(
         ok: true,
         provider: "Groq",
         data: JSON.parse(cleaned) as T,
-        note: gemini.error ? `Gemini unavailable (${gemini.error}); used Groq fallback.` : null,
+        note: null,
+      };
+    } catch {
+      // fall through to Gemini
+    }
+  }
+
+  const gemini = await callGemini(prompt);
+  if (gemini.ok && gemini.text) {
+    try {
+      const cleaned = gemini.text.replace(/^```json\s*|\s*```$/g, "").trim();
+      return {
+        ok: true,
+        provider: "Gemini",
+        data: JSON.parse(cleaned) as T,
+        note: groq.error ? `Groq unavailable (${groq.error}); used Gemini fallback.` : null,
       };
     } catch {
       // fall through to deterministic statistical engine
@@ -141,6 +147,6 @@ export async function generateStructuredAiJson<T>(
     ok: false,
     provider: "Statistical Engine",
     note:
-      "GEMINI_API_KEY / GROQ_API_KEY not configured on Next.js server; using deterministic statistical analysis from actual Buffer & Google Sheets data.",
+      "GROQ_API_KEY / GEMINI_API_KEY not configured on Next.js server; using deterministic statistical analysis.",
   };
 }

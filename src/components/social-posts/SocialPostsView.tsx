@@ -19,8 +19,11 @@ import {
   CloudUpload,
   Globe,
   Upload,
+  Plus,
+  FolderOpen,
 } from "lucide-react";
 import { useStudio } from "@/context/StudioContext";
+import { defaultIsleOfManScheduleInput } from "@/lib/timezone";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -45,12 +48,7 @@ import {
 import { Platform, PostStatus } from "@/types/studio";
 
 function defaultScheduleTime(): string {
-  const d = new Date();
-  d.setHours(d.getHours() + 2, 0, 0, 0);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(
-    d.getDate()
-  )}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return defaultIsleOfManScheduleInput(2);
 }
 
 function statusBadgeVariant(status: PostStatus) {
@@ -92,6 +90,13 @@ export function SocialPostsView() {
   const [supportingDraft, setSupportingDraft] = useState("");
   const [captionDraft, setCaptionDraft] = useState("");
   const [hashtagsDraft, setHashtagsDraft] = useState("");
+  const [graphicUrlDraft, setGraphicUrlDraft] = useState("");
+  const [isUploadingDirectGraphic, setIsUploadingDirectGraphic] = useState(false);
+  const [mediaPickerOpen, setMediaPickerOpen] = useState(false);
+  const [mediaLibraryItems, setMediaLibraryItems] = useState<
+    Array<{ id: string; fileName: string; title: string; imageUrl?: string; dimensions?: string; storageProvider?: string }>
+  >([]);
+  const [isLoadingPicker, setIsLoadingPicker] = useState(false);
 
   const [isSaving, setIsSaving] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
@@ -173,6 +178,7 @@ export function SocialPostsView() {
       );
       setCaptionDraft(activePost.caption);
       setHashtagsDraft(activePost.hashtags.join(" "));
+      setGraphicUrlDraft(activePost.graphicUrl || "");
       setGeneratedPng(null);
     } else if (activeStory) {
       setHeadlineDraft(sanitizeGraphicText(activeStory.headline));
@@ -181,6 +187,7 @@ export function SocialPostsView() {
         sanitizePublicCopy(activeStory.summary, { includeWebsiteCta: true })
       );
       setHashtagsDraft(normalizeHashtags(["#IsleOfMan", "#InsideTheIOM"]).join(" "));
+      setGraphicUrlDraft("");
       setGeneratedPng(null);
     }
   }, [activePost, activeStory]);
@@ -245,11 +252,94 @@ export function SocialPostsView() {
       .filter(Boolean)
       .map((t) => (t.startsWith("#") ? t : `#${t}`));
 
+  const handleCreateManualPost = () => {
+    const manualId = `MANUAL_${Date.now()}`;
+    setSelectedPostId(null);
+    setSelectedArticleId(manualId);
+    setHeadlineDraft("");
+    setSupportingDraft("");
+    setCaptionDraft("Read more at https://insidetheiom.com");
+    setHashtagsDraft("#IsleOfMan #InsideTheIOM");
+    setGraphicUrlDraft("");
+    setGeneratedPng(null);
+    notify("New manual post ready", "Enter your headline, caption, and upload or pick a graphic.");
+  };
+
+  const handleDirectGraphicUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      notify("Unsupported file", "Please upload a PNG, JPEG, or WebP image.");
+      return;
+    }
+    setIsUploadingDirectGraphic(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Could not read file."));
+        reader.readAsDataURL(file);
+      });
+
+      const res = await fetch("/api/studio/media/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          postId: activePost?.id || "",
+          articleId: activePost?.storyId || selectedArticleId || `MANUAL_${Date.now()}`,
+          headline: headlineDraft || file.name.replace(/\.[^.]+$/, ""),
+          folder: "uploads",
+          dimensions: "1080×1350",
+          imageSource: "Manual Upload",
+          credit: "InsideTheIOM",
+          pngDataUrl: dataUrl,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        supabaseUploaded?: boolean;
+        publicUrl?: string;
+        graphicUrl?: string;
+        error?: string;
+      };
+      const uploadedUrl = json.publicUrl || json.graphicUrl;
+      if (!json.supabaseUploaded || !uploadedUrl) {
+        throw new Error(json.error || "Upload to Supabase failed.");
+      }
+      setGraphicUrlDraft(uploadedUrl);
+      notify("Graphic uploaded to Supabase", "Click Save Draft to keep it attached to this post.");
+      if (activePost?.id) await refreshData();
+    } catch (err) {
+      notify("Upload failed", err instanceof Error ? err.message : "Could not upload graphic.");
+    } finally {
+      setIsUploadingDirectGraphic(false);
+      e.target.value = "";
+    }
+  };
+
+  const handleOpenMediaPicker = async () => {
+    setMediaPickerOpen(true);
+    setIsLoadingPicker(true);
+    try {
+      const res = await fetch("/api/studio/media/library", { cache: "no-store" });
+      const json = (await res.json()) as { assets?: typeof mediaLibraryItems };
+      if (Array.isArray(json.assets)) {
+        setMediaLibraryItems(json.assets.filter((a) => Boolean(a.imageUrl)));
+      }
+    } catch {
+      // ignore
+    } finally {
+      setIsLoadingPicker(false);
+    }
+  };
+
   const handleSaveDraft = async (
     targetStatus: "DRAFT" | "NEEDS_REVIEW" = "DRAFT"
   ) => {
-    const articleId = activePost?.storyId || selectedArticleId;
-    if (!articleId) return;
+    const articleId = activePost?.storyId || selectedArticleId || `MANUAL_${Date.now()}`;
+    if (!selectedArticleId && !activePost?.storyId) {
+      setSelectedArticleId(articleId);
+    }
     setIsSaving(true);
     await savePostDraft({
       postId: activePost?.id,
@@ -259,6 +349,7 @@ export function SocialPostsView() {
       caption: captionDraft,
       supportingText: supportingDraft,
       hashtags: parseTags(),
+      graphicUrl: graphicUrlDraft || undefined,
       status: targetStatus,
     });
     setIsSaving(false);
@@ -387,10 +478,13 @@ export function SocialPostsView() {
           pngDataUrl: generatedPng.dataUrl,
         }),
       });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
+      const json = (await res.json()) as { ok?: boolean; graphicUrl?: string; error?: string };
       if (!res.ok || !json.ok) {
         notify("Save to Media Library failed", json.error || "Storage error");
         return;
+      }
+      if (json.graphicUrl) {
+        setGraphicUrlDraft(json.graphicUrl);
       }
       notify("Graphic saved to Media Library & SOCIAL_POSTS");
       await refreshData();
@@ -460,7 +554,7 @@ export function SocialPostsView() {
           </div>
         </div>
 
-        {/* Select any NEWS story directly */}
+        {/* Select any NEWS story directly or create a standalone manual post */}
         <div className="flex flex-col gap-2 border-t border-zinc-100 pt-3 sm:flex-row sm:items-center">
           <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
             Load NEWS Story:
@@ -471,12 +565,23 @@ export function SocialPostsView() {
             aria-label="Select NEWS story"
             className="flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs text-zinc-900 focus:border-zinc-950 focus:bg-white focus:outline-none"
           >
+            {selectedArticleId.startsWith("MANUAL_") && (
+              <option value={selectedArticleId}>[Manual Post] {headlineDraft || "Untitled Manual Post"}</option>
+            )}
             {stories.map((s) => (
               <option key={s.id} value={s.id}>
                 [{s.source}] {s.headline}
               </option>
             ))}
           </select>
+          <button
+            type="button"
+            onClick={handleCreateManualPost}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#C81E1E] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-red-700"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New Manual Post
+          </button>
         </div>
       </div>
 
@@ -649,6 +754,71 @@ export function SocialPostsView() {
               />
             </div>
 
+            {/* Post Graphic Attachment (Direct Upload or Media Library Picker) */}
+            <div className="space-y-2.5 rounded-lg border border-zinc-200 bg-zinc-50/70 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-zinc-800">
+                  Attached Post Graphic (Supabase)
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-800 hover:bg-zinc-50">
+                    {isUploadingDirectGraphic ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Upload className="h-3 w-3" />
+                    )}
+                    {isUploadingDirectGraphic ? "Uploading..." : "Upload PNG/JPEG"}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handleDirectGraphicUpload}
+                      disabled={isUploadingDirectGraphic}
+                      className="hidden"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleOpenMediaPicker}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-800 hover:bg-zinc-50"
+                  >
+                    <FolderOpen className="h-3 w-3" />
+                    Media Library
+                  </button>
+                </div>
+              </div>
+
+              {graphicUrlDraft ? (
+                <div className="flex items-center gap-3 rounded-md border border-zinc-200 bg-white p-2">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={graphicUrlDraft}
+                    alt="Attached graphic preview"
+                    className="h-16 w-12 shrink-0 rounded border border-zinc-200 object-cover"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[11px] font-semibold text-emerald-700">
+                      Graphic attached
+                    </p>
+                    <p className="truncate font-mono text-[10px] text-zinc-500">
+                      {graphicUrlDraft}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setGraphicUrlDraft("")}
+                    className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+                    title="Detach graphic"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <p className="text-[11px] text-zinc-500">
+                  No graphic attached yet. Upload a PNG/JPEG, select from Media Library, or render one in the Graphic Studio tab.
+                </p>
+              )}
+            </div>
+
             {/* Save & Approval Actions */}
             <div className="space-y-2.5 border-t border-zinc-100 pt-4">
               <div className="flex flex-wrap gap-2">
@@ -755,6 +925,7 @@ export function SocialPostsView() {
                 caption={captionDraft}
                 hashtags={parseTags()}
                 storyHeadline={activeStory?.headline || headlineDraft}
+                graphicUrl={graphicUrlDraft || activePost?.graphicUrl}
               />
             ) : (
               <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-3.5">
@@ -1021,7 +1192,62 @@ export function SocialPostsView() {
           caption={captionDraft}
           hashtags={parseTags()}
           storyHeadline={activeStory?.headline || headlineDraft}
+          graphicUrl={graphicUrlDraft || activePost?.graphicUrl}
         />
+      </Modal>
+
+      {/* Media Library Picker Modal */}
+      <Modal
+        open={mediaPickerOpen}
+        onClose={() => setMediaPickerOpen(false)}
+        title="Select Graphic from Media Library"
+        subtitle="Choose a saved Supabase Storage graphic to attach to this post."
+        maxWidthClass="max-w-3xl"
+      >
+        {isLoadingPicker ? (
+          <div className="flex items-center justify-center py-10 text-xs text-zinc-500">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            Loading Media Library...
+          </div>
+        ) : mediaLibraryItems.length === 0 ? (
+          <p className="py-8 text-center text-xs text-zinc-500">
+            No saved images found in Media Library yet.
+          </p>
+        ) : (
+          <div className="grid max-h-[60vh] grid-cols-2 gap-3 overflow-y-auto sm:grid-cols-3">
+            {mediaLibraryItems.map((item) => (
+              <button
+                key={`${item.id}-${item.fileName}`}
+                type="button"
+                onClick={() => {
+                  if (item.imageUrl) {
+                    setGraphicUrlDraft(item.imageUrl);
+                    setMediaPickerOpen(false);
+                    notify("Graphic attached", "Click Save Draft to persist this graphic on the post.");
+                  }
+                }}
+                className="group overflow-hidden rounded-lg border border-zinc-200 bg-white text-left transition hover:border-zinc-950"
+              >
+                <div className="aspect-[4/5] bg-zinc-100">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={item.imageUrl}
+                    alt={item.title}
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+                <div className="p-2">
+                  <p className="truncate font-mono text-[10px] font-semibold text-zinc-900">
+                    {item.fileName}
+                  </p>
+                  <p className="truncate text-[10px] text-zinc-500">
+                    {item.storageProvider || "SUPABASE"} · {item.dimensions || "1080×1350"}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
       </Modal>
     </div>
   );

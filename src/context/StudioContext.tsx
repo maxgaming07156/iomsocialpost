@@ -27,6 +27,7 @@ import {
   StudioMode,
   StudioSettings,
 } from "@/types/studio";
+import { isleOfManLocalToUtcIso } from "@/lib/timezone";
 
 export type ConnectionStatus = "checking" | "demo" | "connected" | "error";
 
@@ -61,6 +62,7 @@ interface StudioContextValue {
     caption: string;
     supportingText: string;
     hashtags: string[];
+    graphicUrl?: string;
     status?: "DRAFT" | "NEEDS_REVIEW";
   }) => Promise<boolean>;
   setPostApprovalStatus: (
@@ -251,6 +253,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       caption: string;
       supportingText: string;
       hashtags: string[];
+      graphicUrl?: string;
       status?: "DRAFT" | "NEEDS_REVIEW";
     }): Promise<boolean> => {
       const nextStatus: PostStatus = params.status || "DRAFT";
@@ -267,6 +270,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
                     caption: params.caption,
                     supportingText: params.supportingText,
                     hashtags: params.hashtags,
+                    graphicUrl: params.graphicUrl ?? p.graphicUrl,
                     status: nextStatus,
                     updatedAt: new Date().toISOString(),
                   }
@@ -285,6 +289,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
               caption: params.caption,
               supportingText: params.supportingText,
               hashtags: params.hashtags,
+              graphicUrl: params.graphicUrl,
               status: nextStatus,
               format:
                 params.platform === "instagram"
@@ -312,6 +317,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
                   caption: params.caption,
                   supporting_text: params.supportingText,
                   hashtags: hashtagString,
+                  graphic_url: params.graphicUrl,
                   status: nextStatus,
                 }
               : {
@@ -322,6 +328,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
                   caption: params.caption,
                   supporting_text: params.supportingText,
                   hashtags: hashtagString,
+                  graphic_url: params.graphicUrl,
                   status: nextStatus,
                 }
           ),
@@ -408,6 +415,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
 
+      const utcScheduledIso = isleOfManLocalToUtcIso(scheduledAt) || scheduledAt;
+
       if (mode === "demo") {
         const queueId = `Q-${Date.now()}`;
         setQueue((prev) => [
@@ -416,18 +425,18 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
             queueId,
             postId,
             platform: target.platform,
-            scheduledAt,
+            scheduledAt: utcScheduledIso,
             status: "SCHEDULED",
           },
         ]);
         setPosts((prev) =>
           prev.map((p) =>
             p.id === postId
-              ? { ...p, status: "SCHEDULED", scheduledFor: scheduledAt }
+              ? { ...p, status: "SCHEDULED", scheduledFor: utcScheduledIso }
               : p
           )
         );
-        notify("Added to Queue (Demo)", scheduledAt);
+        notify("Added to Queue (Demo)", utcScheduledIso);
         return true;
       }
 
@@ -438,7 +447,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           body: JSON.stringify({
             action: "enqueue_post",
             post_id: postId,
-            scheduled_at: scheduledAt,
+            scheduled_at: utcScheduledIso,
           }),
         });
 
@@ -464,13 +473,14 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
 
   const rescheduleQueueItem = useCallback(
     async (queueId: string, scheduledAt: string): Promise<boolean> => {
+      const utcScheduledIso = isleOfManLocalToUtcIso(scheduledAt) || scheduledAt;
       if (mode === "demo") {
         setQueue((prev) =>
           prev.map((q) =>
-            q.queueId === queueId ? { ...q, scheduledAt } : q
+            q.queueId === queueId ? { ...q, scheduledAt: utcScheduledIso } : q
           )
         );
-        notify("Schedule updated (Demo)", scheduledAt);
+        notify("Schedule updated (Demo)", utcScheduledIso);
         return true;
       }
 
@@ -481,7 +491,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           body: JSON.stringify({
             action: "update_queue_schedule",
             queue_id: queueId,
-            scheduled_at: scheduledAt,
+            scheduled_at: utcScheduledIso,
           }),
         });
 

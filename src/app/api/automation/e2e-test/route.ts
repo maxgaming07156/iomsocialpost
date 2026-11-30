@@ -111,10 +111,11 @@ export async function POST(req: NextRequest) {
           firstItem.match(/<pubDate[^>]*>([\s\S]*?)<\/pubDate>/i)?.[1] ||
             new Date().toISOString()
         );
-        const imageUrl =
+        const rawImageUrl =
           firstItem.match(/<media:content[^>]+url=["']([^"']+)["']/i)?.[1] ||
           firstItem.match(/<enclosure[^>]+url=["']([^"']+)["']/i)?.[1] ||
           "";
+        const imageUrl = rawImageUrl.replace(/&amp;/g, "&").trim();
 
         const score = scoreStoryRelevance(title, description);
         const story: NewsStory = {

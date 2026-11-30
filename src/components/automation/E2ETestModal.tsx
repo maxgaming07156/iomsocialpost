@@ -215,9 +215,50 @@ export function E2ETestModal({
         detail: `${rendered.width}×${rendered.height} PNG (${Math.round(rendered.blob.size / 1024)} KB)`,
       });
 
-      // Step 9, 10, 11: Quality Control + Post Preparation + Sheets Save
+      // Step 9, 10, 11: Upload finished 1080x1350 PNG to Supabase FIRST, then Quality Control + Post Preparation + Sheets Save
       updateStep(9, { state: "running" });
       const t9 = performance.now();
+
+      let finalGraphicUrl = "";
+      let saveGraphicError = "";
+      try {
+        const upRes = await fetch("/api/studio/media/upload", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            articleId: `TEST_${runId}`,
+            headline: aiRes.headline,
+            folder: "graphics",
+            dimensions: `${rendered.width}×${rendered.height}`,
+            imageSource: "InsideTheIOM Studio (E2E)",
+            credit: selImg.attributionText || "InsideTheIOM",
+            pngDataUrl: rendered.dataUrl,
+          }),
+        }).then((r) => r.json());
+        if (upRes.supabaseUploaded && (upRes.publicUrl || upRes.graphicUrl)) {
+          finalGraphicUrl = upRes.publicUrl || upRes.graphicUrl;
+        } else {
+          saveGraphicError = upRes.error || "Failed to upload finished PNG to Supabase.";
+        }
+      } catch (err) {
+        saveGraphicError = err instanceof Error ? err.message : "Network error uploading PNG.";
+      }
+
+      if (!finalGraphicUrl) {
+        updateStep(11, {
+          state: "failed",
+          durationMs: 10,
+          detail: saveGraphicError || "Finished 1080×1350 PNG upload failed.",
+        });
+        updateStep(12, {
+          state: "failed",
+          durationMs: 0,
+          detail: "Blocked: will never send raw unbranded photo to Buffer.",
+        });
+        return;
+      }
+      setExportedGraphicUrl(finalGraphicUrl);
+
       const qcRes = await fetch("/api/automation/e2e-test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -230,7 +271,7 @@ export function E2ETestModal({
           instagramCaption: aiRes.instagramCaption,
           tiktokCaption: aiRes.tiktokCaption,
           hashtags: aiRes.hashtags,
-          graphicUrl: selImg.originalUrl,
+          graphicUrl: finalGraphicUrl,
           platform: "instagram",
         }),
       }).then((r) => r.json());
@@ -242,42 +283,18 @@ export function E2ETestModal({
       const savedId = qcRes.savedPostId || runId;
       setSavedPostId(savedId);
 
-      // Upload actual rendered 1080x1350 branded PNG to Drive & Sheet so Buffer receives the finished graphic
-      let finalGraphicUrl = "";
-      let saveGraphicError = "";
-      try {
-        const saveGfxRes = await fetch("/api/studio/save-graphic", {
+      // Link finished Supabase graphic_url to SOCIAL_POSTS row
+      if (qcRes.sheetsSaved && savedId) {
+        await fetch("/api/studio/posts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            postId: savedId,
-            fileName: `insidetheiom-${savedId}-instagram.png`,
-            pngDataUrl: rendered.dataUrl,
+            action: "update_post",
+            post_id: savedId,
+            graphic_url: finalGraphicUrl,
           }),
-        }).then((r) => r.json());
-        if (saveGfxRes.ok && saveGfxRes.graphicUrl) {
-          finalGraphicUrl = saveGfxRes.graphicUrl;
-        } else {
-          saveGraphicError = saveGfxRes.error || "Failed to save PNG to Google Drive.";
-        }
-      } catch (err) {
-        saveGraphicError = err instanceof Error ? err.message : "Network error saving PNG.";
+        }).catch(() => undefined);
       }
-
-      if (!finalGraphicUrl) {
-        updateStep(11, {
-          state: "failed",
-          durationMs: 10,
-          detail: saveGraphicError || "Branded PNG upload failed.",
-        });
-        updateStep(12, {
-          state: "failed",
-          durationMs: 0,
-          detail: "Blocked: will not send raw unbranded photo to Buffer.",
-        });
-        return;
-      }
-      setExportedGraphicUrl(finalGraphicUrl);
 
       updateStep(9, {
         state: gateResult === "BLOCKED" ? "failed" : gateResult === "WARNING" ? "warning" : "passed",

@@ -1,3 +1,4 @@
+import { generateStructuredAiJson } from "@/lib/aiProvider";
 import {
   callAppsScript,
   isBackendConfigured,
@@ -25,10 +26,19 @@ import {
 } from "@/lib/contentSanitizer";
 import { autoSelectArticleImage } from "@/lib/imageSelector";
 import { readPublishingControls } from "@/lib/publishingControls";
+import { renderServerGraphicPng } from "@/lib/serverGraphicRenderer";
 import {
   mapAllSheetsToStudioPayload,
   RawAllSheetsResponse,
 } from "@/lib/sheetMappers";
+import {
+  isSupabaseConfigured,
+  uploadToSupabaseStorage,
+} from "@/lib/supabaseStorage";
+import {
+  isleOfManLocalToUtcIso,
+  utcIsoToIsleOfManLocal,
+} from "@/lib/timezone";
 import {
   AutomationJobKey,
   AutomationRunLog,
@@ -106,6 +116,16 @@ function extractXmlTag(block: string, tag: string): string {
   return match ? stripHtml(match[1]) : "";
 }
 
+function decodeHtmlEntities(str: string): string {
+  return String(str || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .trim();
+}
+
 function extractRssItems(
   xml: string,
   sourceName: string,
@@ -136,17 +156,19 @@ function extractRssItems(
       extractXmlTag(rawItem, "description") ||
       extractXmlTag(rawItem, "summary") ||
       extractXmlTag(rawItem, "content");
-    const linkMatch =
+    const linkMatch = decodeHtmlEntities(
       rawItem.match(/<link[^>]+href=["']([^"']+)["']/i)?.[1] ||
-      extractXmlTag(rawItem, "link");
+        extractXmlTag(rawItem, "link")
+    );
     const pubDate =
       extractXmlTag(rawItem, "pubDate") ||
       extractXmlTag(rawItem, "published") ||
       extractXmlTag(rawItem, "updated") ||
       new Date().toISOString();
-    const imgMatch =
+    const rawImgMatch =
       rawItem.match(/<media:content[^>]+url=["']([^"']+)["']/i)?.[1] ||
       rawItem.match(/<enclosure[^>]+url=["']([^"']+)["']/i)?.[1];
+    const imgMatch = rawImgMatch ? decodeHtmlEntities(rawImgMatch) : undefined;
 
     if (headline && linkMatch) {
       items.push({
@@ -212,9 +234,9 @@ export function computeNextSmartScheduleSlots(
     const dayName = dayNames[candidateDay.getDay()];
     if (!activeDaysSet.has(dayName)) continue;
 
-    const dateStr = candidateDay.toISOString().slice(0, 10);
+    const iomDateStr = utcIsoToIsleOfManLocal(candidateDay.toISOString()).slice(0, 10);
     const sameDayCount = usedTimes.filter((ts) => {
-      return new Date(ts).toISOString().slice(0, 10) === dateStr;
+      return utcIsoToIsleOfManLocal(new Date(ts).toISOString()).slice(0, 10) === iomDateStr;
     }).length;
 
     if (sameDayCount >= schedule.maxScheduledPerDay) continue;
@@ -225,18 +247,17 @@ export function computeNextSmartScheduleSlots(
       if (scheduledForDay >= schedule.maxScheduledPerDay) break;
       if (slots.length >= count) break;
 
-      const [hh, mm] = hhmm.split(":").map((n) => Number(n) || 0);
-      const slotDate = new Date(candidateDay);
-      slotDate.setHours(hh, mm, 0, 0);
-      const ts = slotDate.getTime();
-      if (ts <= Date.now() + 15 * 60 * 1000) continue;
+      const [hh, mm] = hhmm.split(":").map((n) => String(Number(n) || 0).padStart(2, "0"));
+      const slotIso = isleOfManLocalToUtcIso(`${iomDateStr}T${hh}:${mm}`);
+      const ts = Date.parse(slotIso);
+      if (Number.isNaN(ts) || ts <= Date.now() + 15 * 60 * 1000) continue;
 
       const tooClose = usedTimes.some((u) => Math.abs(u - ts) < minGapMs);
       if (tooClose) continue;
 
       usedTimes.push(ts);
       scheduledForDay += 1;
-      slots.push(slotDate.toISOString());
+      slots.push(slotIso);
     }
   }
 
@@ -431,6 +452,21 @@ export async function runAutomation(
       let newCount = 0;
       let eligibleCount = 0;
       let failedFeeds = 0;
+      let persistedCount = 0;
+      const discoveredForSheets: Array<{
+        article_id: string;
+        source_id: string;
+        source_name: string;
+        original_title: string;
+        description: string;
+        source_url: string;
+        image_url: string;
+        published_at: string;
+        discovered_at: string;
+        relevance_score: number;
+        status: string;
+      }> = [];
+      const discoveredStoriesLocal: NewsStory[] = [];
 
       for (let i = 0; i < feedResults.length; i++) {
         const res = feedResults[i];
@@ -455,7 +491,64 @@ export async function runAutomation(
           if (score >= cfg.rules.relevanceThreshold) {
             eligibleCount++;
           }
+          const articleId = `ART_${Date.now()}_${newCount}`;
+          const discoveredAt = new Date().toISOString();
+          const sourceId = item.source
+            .toUpperCase()
+            .replace(/[^A-Z0-9]+/g, "_")
+            .slice(0, 24);
+
+          discoveredForSheets.push({
+            article_id: articleId,
+            source_id: sourceId,
+            source_name: item.source,
+            original_title: item.headline,
+            description: item.summary,
+            source_url: item.sourceUrl,
+            image_url: item.imageUrl || "",
+            published_at: item.publishedAt,
+            discovered_at: discoveredAt,
+            relevance_score: score,
+            status: score >= cfg.rules.relevanceThreshold ? "AI_APPROVED" : "NEW",
+          });
+
+          discoveredStoriesLocal.push({
+            id: articleId,
+            headline: item.headline,
+            summary: item.summary || item.headline,
+            source: item.source,
+            sourceUrl: item.sourceUrl,
+            imageUrl: item.imageUrl || undefined,
+            category: item.category || "Local News",
+            publishedAt: item.publishedAt,
+            discoveredAt,
+            relevanceScore: score,
+            aiDecision: score >= cfg.rules.relevanceThreshold ? "Publish" : "Review",
+            aiProvider: "Pipeline",
+            aiReasoning: `Scored ${score}/100 by Isle of Man relevance engine.`,
+            processingStatus: score >= cfg.rules.relevanceThreshold ? "AI_APPROVED" : "NEW",
+            location: "Isle of Man",
+          });
         }
+      }
+
+      // Persist discovered stories to Google Sheets NEWS tab (cap 30 per run to stay within Apps Script limits)
+      if (isBackendConfigured() && discoveredForSheets.length > 0) {
+        const batch = discoveredForSheets.slice(0, 30);
+        const saveRes = await postToAppsScript<{ saved_count?: number }>(
+          "save_discovered_news",
+          { items: batch }
+        );
+        if (saveRes.ok) {
+          persistedCount = saveRes.data?.saved_count ?? batch.length;
+        } else {
+          errors.push(`Failed saving discovered stories to NEWS: ${saveRes.error}`);
+        }
+      }
+
+      // Prepend newly discovered stories so post_preparation can process them in this same run
+      if (discoveredStoriesLocal.length > 0) {
+        existingNews.unshift(...discoveredStoriesLocal);
       }
 
       storiesDiscovered = newCount;
@@ -471,7 +564,7 @@ export async function runAutomation(
         lastError: null,
       });
       detailsParts.push(
-        `Discovery: ${newCount} new story(ies), ${eligibleCount} >= ${cfg.rules.relevanceThreshold} score (${failedFeeds} feed error(s)).`
+        `Discovery: ${newCount} new story(ies) (${persistedCount} saved to NEWS), ${eligibleCount} >= ${cfg.rules.relevanceThreshold} score (${failedFeeds} feed error(s)).`
       );
     }
 
@@ -502,10 +595,47 @@ export async function runAutomation(
         const storyLockKey = `lock_story_${story.id}`;
         if (!(await acquirePersistentLock(storyLockKey, executionId, 300000))) continue;
         try {
-          const copy = buildEditorialCaptions(story);
+          let copy = buildEditorialCaptions(story);
 
-          // Image discovery using existing Phase 5/6 intelligent selector
+          // Use Groq (primary) or Gemini (optional fallback) when configured
+          if (process.env.GROQ_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim()) {
+            const ai = await generateStructuredAiJson<{
+              social_headline?: string;
+              graphic_description?: string;
+              instagram_caption?: string;
+              tiktok_caption?: string;
+              hashtags?: string[];
+            }>(
+              `Create editorial social copy for InsideTheIOM (Isle of Man). Never mention external publishers or invent facts. End both captions with https://insidetheiom.com.
+Title: ${story.headline}
+Details: ${story.summary}
+Return JSON: {"social_headline": string, "graphic_description": string, "instagram_caption": string, "tiktok_caption": string, "hashtags": string[]}`
+            );
+            if (ai.ok && ai.data) {
+              copy = {
+                headline: ai.data.social_headline
+                  ? sanitizeGraphicText(ai.data.social_headline).slice(0, 110)
+                  : copy.headline,
+                supportingText: ai.data.graphic_description
+                  ? sanitizeGraphicText(ai.data.graphic_description).slice(0, 240)
+                  : copy.supportingText,
+                instagramCaption: ai.data.instagram_caption
+                  ? sanitizePublicCopy(ai.data.instagram_caption, { includeWebsiteCta: true })
+                  : copy.instagramCaption,
+                tiktokCaption: ai.data.tiktok_caption
+                  ? sanitizePublicCopy(ai.data.tiktok_caption, { includeWebsiteCta: true })
+                  : copy.tiktokCaption,
+                hashtags: Array.isArray(ai.data.hashtags)
+                  ? normalizeHashtags(ai.data.hashtags)
+                  : copy.hashtags,
+              };
+            }
+          }
+
+          // Image discovery using existing intelligent selector
           let imageStatusNote = "";
+          let selectedBgUrl: string | null = null;
+          let selectedPhotoCredit: string | null = null;
           try {
             const imgRes = await withRetry(
               () =>
@@ -518,6 +648,9 @@ export async function runAutomation(
             );
             if (imgRes.ok && imgRes.selected) {
               imagesSelected++;
+              selectedBgUrl = imgRes.selected.originalUrl || null;
+              selectedPhotoCredit =
+                imgRes.selected.attributionText || imgRes.selected.sourceName || null;
               if (
                 cfg.rules.flagUncertainLicensing &&
                 imgRes.selected.licenceCategory === "ARTICLE_ORIGINAL"
@@ -532,6 +665,56 @@ export async function runAutomation(
             imageStatusNote = " [FLAG: Image search error]";
           }
 
+          // Render genuine 1080x1350 branded PNG and upload to Supabase Storage
+          let finalGraphicUrl = "";
+          if (isSupabaseConfigured()) {
+            const rendered = await renderServerGraphicPng({
+              headline: copy.headline,
+              supportingText: copy.supportingText,
+              categoryLabel: story.category || "ISLE OF MAN",
+              template: /\b(warning|closed|alert|breaking|freezes|suspended)\b/i.test(copy.headline)
+                ? "breaking"
+                : "general",
+              backgroundImageUrl: selectedBgUrl,
+              photoCredit: selectedPhotoCredit,
+            });
+            if (rendered.ok) {
+              const uploadRes = await uploadToSupabaseStorage({
+                buffer: rendered.buffer,
+                mimeType: "image/png",
+                folder: "graphics",
+                headline: copy.headline,
+                uniqueId: story.id,
+              });
+              if (uploadRes.ok) {
+                finalGraphicUrl = uploadRes.publicUrl;
+                graphicsGenerated++;
+                if (isBackendConfigured()) {
+                  await postToAppsScript("save_media_record", {
+                    media_id: `MED_${story.id}`,
+                    article_id: story.id,
+                    file_name: uploadRes.fileName,
+                    storage_path: uploadRes.storagePath,
+                    image_url: uploadRes.publicUrl,
+                    headline: copy.headline,
+                    dimensions: "1080×1350",
+                    storage_provider: "SUPABASE",
+                    upload_status: "UPLOADED",
+                    image_source: "InsideTheIOM Studio",
+                    permission_status: "OWNED",
+                    credit: selectedPhotoCredit || "InsideTheIOM",
+                    file_size: `${Math.max(1, Math.round(uploadRes.fileSizeBytes / 1024))} KB`,
+                    mime_type: "image/png",
+                  }).catch(() => undefined);
+                }
+              } else {
+                errors.push(`Supabase upload failed for ${story.id}: ${uploadRes.error}`);
+              }
+            } else {
+              errors.push(`Graphic render failed for ${story.id}: ${rendered.error}`);
+            }
+          }
+
           if (isBackendConfigured()) {
             for (const plat of cfg.schedule.platforms) {
               const captionText =
@@ -543,11 +726,11 @@ export async function runAutomation(
                 caption: captionText,
                 hashtags: copy.hashtags.join(" "),
                 supporting_text: `${copy.supportingText}${imageStatusNote}`.slice(0, 1000),
+                graphic_url: finalGraphicUrl,
                 status: "NEEDS_REVIEW",
               });
               if (upsertRes.ok) {
                 draftsGenerated++;
-                graphicsGenerated++;
               } else {
                 prepError = `Failed saving ${plat} NEEDS_REVIEW draft for ${story.id}: ${upsertRes.error}`;
                 errors.push(prepError);
@@ -588,15 +771,39 @@ export async function runAutomation(
       let queueError: string | null = null;
       const controls = await readPublishingControls();
       const queuedPostIds = new Set(existingQueue.map((q) => q.postId));
-      const approvedUnqueued: SocialPost[] = existingPosts.filter(
-        (p) =>
-          p.status === "APPROVED" &&
-          !queuedPostIds.has(p.id) &&
-          cfg.schedule.platforms.includes(p.platform as Platform) &&
-          Boolean(p.graphicUrl)
-      );
+      const postsById = new Map(existingPosts.map((p) => [p.id, p]));
 
-      if (approvedUnqueued.length > 0 && isBufferConfigured()) {
+      // 1) Approved posts not yet in QUEUE
+      const approvedUnqueued: Array<{ post: SocialPost; presetSlotIso?: string }> = existingPosts
+        .filter(
+          (p) =>
+            p.status === "APPROVED" &&
+            !queuedPostIds.has(p.id) &&
+            cfg.schedule.platforms.includes(p.platform as Platform) &&
+            Boolean(p.graphicUrl)
+        )
+        .map((post) => ({ post }));
+
+      // 2) Existing QUEUE items with status=SCHEDULED and empty platformPostId (never sent to Buffer yet)
+      for (const q of existingQueue) {
+        if (
+          q.status.toUpperCase() === "SCHEDULED" &&
+          !q.platformPostId &&
+          q.scheduledAt &&
+          Date.parse(q.scheduledAt) > Date.now()
+        ) {
+          const linked = postsById.get(q.postId);
+          if (linked && linked.graphicUrl) {
+            approvedUnqueued.push({ post: linked, presetSlotIso: q.scheduledAt });
+          }
+        }
+      }
+
+      if (approvedUnqueued.length > 0 && !controls.publishingEnabled) {
+        detailsParts.push(
+          "Queue management skipped Buffer submission: Global Publishing is OFF in Settings."
+        );
+      } else if (approvedUnqueued.length > 0 && isBufferConfigured()) {
         const bufferStatus = await getBufferConnectionStatus();
         if (!bufferStatus.ok) {
           queueError = bufferStatus.error || "Buffer connection unavailable.";
@@ -615,80 +822,107 @@ export async function runAutomation(
             options.publicOrigin || "https://iomsocialpost.vercel.app";
 
           for (let i = 0; i < approvedUnqueued.length; i++) {
-            const post = approvedUnqueued[i];
-            const slotIso = slots[i];
+            const { post, presetSlotIso } = approvedUnqueued[i];
+            const slotIso = presetSlotIso || slots[i];
             if (!slotIso) break;
 
-            const channel =
-              post.platform === "instagram"
-                ? bufferStatus.instagramChannel
-                : bufferStatus.tiktokChannel;
-            if (!channel || channel.isDisconnected || channel.isLocked) {
-              errors.push(`Buffer channel unavailable for ${post.platform}`);
-              continue;
-            }
-
-            if (!controls.publishingEnabled) {
-              detailsParts.push(
-                "Queue management skipped Buffer submission: Global Publishing is OFF in Settings."
-              );
-              break;
-            }
-
-            const mediaCheck = await prepareAndVerifyMediaUrl(
-              post.graphicUrl || "",
-              publicOrigin,
-              post.platform
-            );
-            if (!mediaCheck.ok || !mediaCheck.url) {
-              errors.push(`Media URL invalid for ${post.id}: ${mediaCheck.error}`);
+            const publishLock = `lock_publish_${post.id}`;
+            if (!(await acquirePersistentLock(publishLock, executionId, 300000))) {
               continue;
             }
 
             try {
-              const created = await withRetry(
-                () =>
-                  createBufferPost({
-                    channelId: channel.id,
-                    platform: post.platform,
-                    text: `${post.caption}\n\n${post.hashtags.join(" ")}`.trim(),
-                    schedulingType: channel.supportedSchedulingType,
-                    mode: "customScheduled",
-                    dueAt: slotIso,
-                    saveToDraft: controls.testMode,
-                    imageUrl: mediaCheck.url,
-                  }),
-                cfg.rules.autoRetryRecoverableFailures ? cfg.rules.maxRetries : 0
-              );
+              const channel =
+                post.platform === "instagram"
+                  ? bufferStatus.instagramChannel
+                  : bufferStatus.tiktokChannel;
+              if (!channel || channel.isDisconnected || channel.isLocked) {
+                errors.push(`Buffer channel unavailable for ${post.platform}`);
+                continue;
+              }
 
-              if (created.ok && created.post) {
-                postsScheduled++;
+              const mediaCheck = await prepareAndVerifyMediaUrl(
+                post.graphicUrl || "",
+                publicOrigin,
+                post.platform
+              );
+              if (!mediaCheck.ok || !mediaCheck.url) {
+                const msg = `Media URL invalid for ${post.id}: ${mediaCheck.error}`;
+                errors.push(msg);
                 if (isBackendConfigured()) {
-                  await postToAppsScript("enqueue_post", {
-                    post_id: post.id,
-                    scheduled_at: slotIso,
-                  });
                   await postToAppsScript("record_publish_result", {
                     post_id: post.id,
                     platform: post.platform,
-                    status: controls.testMode
-                      ? "DRAFT"
-                      : created.post.schedulingType === "notification"
-                      ? "NOTIFICATION_REQUIRED"
-                      : "SCHEDULED",
-                    job_id: `auto_${created.post.id}`,
-                    platform_post_id: created.post.id,
-                    buffer_post_id: created.post.id,
-                    scheduled_at: slotIso,
-                  });
+                    status: "FAILED",
+                    error_message: msg,
+                  }).catch(() => undefined);
                 }
-              } else {
-                queueError = `Buffer rejected post ${post.id}: ${created.error}`;
-                errors.push(queueError);
+                continue;
               }
-            } catch (bufErr) {
-              queueError = `Buffer retry exhausted for ${post.id}: ${String(bufErr)}`;
-              errors.push(queueError);
+
+              try {
+                const created = await withRetry(
+                  () =>
+                    createBufferPost({
+                      channelId: channel.id,
+                      platform: post.platform,
+                      text: `${post.caption}\n\n${post.hashtags.join(" ")}`.trim(),
+                      schedulingType: channel.supportedSchedulingType,
+                      mode: "customScheduled",
+                      dueAt: slotIso,
+                      saveToDraft: controls.testMode,
+                      imageUrl: mediaCheck.url,
+                    }),
+                  cfg.rules.autoRetryRecoverableFailures ? cfg.rules.maxRetries : 0
+                );
+
+                if (created.ok && created.post?.id) {
+                  postsScheduled++;
+                  if (isBackendConfigured()) {
+                    await postToAppsScript("enqueue_post", {
+                      post_id: post.id,
+                      scheduled_at: slotIso,
+                    });
+                    await postToAppsScript("record_publish_result", {
+                      post_id: post.id,
+                      platform: post.platform,
+                      status: controls.testMode
+                        ? "DRAFT"
+                        : created.post.schedulingType === "notification"
+                        ? "NOTIFICATION_REQUIRED"
+                        : "SCHEDULED",
+                      job_id: `auto_${created.post.id}`,
+                      platform_post_id: created.post.id,
+                      buffer_post_id: created.post.id,
+                      scheduled_at: slotIso,
+                    });
+                  }
+                } else {
+                  queueError = `Buffer rejected post ${post.id}: ${created.error || "Missing post ID"}`;
+                  errors.push(queueError);
+                  if (isBackendConfigured()) {
+                    await postToAppsScript("record_publish_result", {
+                      post_id: post.id,
+                      platform: post.platform,
+                      status: "FAILED",
+                      error_message: queueError,
+                    }).catch(() => undefined);
+                  }
+                }
+              } catch (bufErr) {
+                queueError = `Buffer retry exhausted for ${post.id}: ${String(bufErr)}`;
+                errors.push(queueError);
+                if (isBackendConfigured()) {
+                  await postToAppsScript("record_publish_result", {
+                    post_id: post.id,
+                    platform: post.platform,
+                    status: "FAILED",
+                    error_message: queueError,
+                  }).catch(() => undefined);
+                }
+              }
+            } finally {
+              await releasePersistentLock(publishLock);
             }
           }
         }

@@ -18,15 +18,11 @@ import { Card, CardHeader } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PublishConfirmationModal } from "@/components/queue/PublishConfirmationModal";
+import { defaultIsleOfManScheduleInput, utcIsoToIsleOfManLocal } from "@/lib/timezone";
 import { QueueItem } from "@/types/studio";
 
 function defaultScheduleDateTime(): string {
-  const now = new Date();
-  now.setHours(now.getHours() + 2, 0, 0, 0);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(
-    now.getDate()
-  )}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  return defaultIsleOfManScheduleInput(2);
 }
 
 export function QueueView() {
@@ -211,7 +207,7 @@ export function QueueView() {
                 const post = postsById.get(item.postId);
                 const currentInputValue =
                   editingTimes[item.queueId] ??
-                  (item.scheduledAt ? item.scheduledAt.slice(0, 16) : "");
+                  (item.scheduledAt ? utcIsoToIsleOfManLocal(item.scheduledAt) : "");
                 const isSaving = savingQueueId === item.queueId;
 
                 return (

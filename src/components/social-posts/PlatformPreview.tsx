@@ -10,6 +10,7 @@ interface PlatformPreviewProps {
   caption: string;
   hashtags: string[];
   storyHeadline: string;
+  graphicUrl?: string;
 }
 
 export function PlatformPreview({
@@ -18,6 +19,7 @@ export function PlatformPreview({
   caption,
   hashtags,
   storyHeadline,
+  graphicUrl,
 }: PlatformPreviewProps) {
   const hashtagString = hashtags.join(" ");
 
@@ -42,8 +44,18 @@ export function PlatformPreview({
           </span>
         </div>
 
-        {/* IG 4:5 Card Placeholder */}
-        <div className="relative flex aspect-[4/5] flex-col justify-between bg-zinc-950 p-5 text-white">
+        {/* IG 4:5 Card */}
+        {graphicUrl ? (
+          <div className="aspect-[4/5] w-full overflow-hidden bg-zinc-950">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={graphicUrl}
+              alt={headline || "Instagram graphic preview"}
+              className="h-full w-full object-cover"
+            />
+          </div>
+        ) : (
+          <div className="relative flex aspect-[4/5] flex-col justify-between bg-zinc-950 p-5 text-white">
           <div className="flex items-center justify-between">
             <span className="border-l-2 border-[#C81E1E] pl-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-300">
               InsideTheIOM
@@ -64,7 +76,8 @@ export function PlatformPreview({
             <span>The Isle of Man All In One Place</span>
             <span className="text-[#EF4444]">IOM</span>
           </div>
-        </div>
+          </div>
+        )}
 
         {/* IG Actions & Caption */}
         <div className="p-3.5">

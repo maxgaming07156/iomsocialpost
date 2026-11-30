@@ -4,6 +4,8 @@
  * using `sharp` (background photograph + dark editorial gradient + headline + branding).
  */
 
+import path from "path";
+import fs from "fs";
 import sharp from "sharp";
 
 const WIDTH = 1080;
@@ -125,6 +127,24 @@ export async function renderServerGraphicPng(params: {
       )
       .join("");
 
+    const sealCx = 122;
+    const sealCy = 122;
+    const sealR = 64;
+    const logoSize = Math.round(sealR * 1.04); // 67px matching graphicRenderer.ts
+
+    let logoOverlay: Buffer | null = null;
+    try {
+      const logoPath = path.join(process.cwd(), "public", "brand", "triskelion-white.png");
+      if (fs.existsSync(logoPath)) {
+        logoOverlay = await sharp(logoPath)
+          .resize(logoSize, logoSize, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } })
+          .png()
+          .toBuffer();
+      }
+    } catch {
+      logoOverlay = null;
+    }
+
     const overlaySvg = `
 <svg width="${WIDTH}" height="${HEIGHT}" xmlns="http://www.w3.org/2000/svg">
   <defs>
@@ -137,22 +157,26 @@ export async function renderServerGraphicPng(params: {
       <stop offset="35%" stop-color="#09090B" stop-opacity="0.78"/>
       <stop offset="100%" stop-color="#09090B" stop-opacity="0.96"/>
     </linearGradient>
+    <path id="sealTopArc" d="M ${sealCx - 46},${sealCy} A 46,46 0 1,1 ${sealCx + 46},${sealCy}"/>
+    <path id="sealBotArc" d="M ${sealCx + 46},${sealCy} A 46,46 0 1,1 ${sealCx - 46},${sealCy}"/>
   </defs>
 
   <rect x="0" y="0" width="${WIDTH}" height="320" fill="url(#topGrad)"/>
   <rect x="0" y="480" width="${WIDTH}" height="${HEIGHT - 480}" fill="url(#botGrad)"/>
 
-  <!-- Top-left InsideTheIOM Seal -->
-  <circle cx="114" cy="108" r="44" fill="#09090B" stroke="#C81E1E" stroke-width="4"/>
-  <text x="114" y="103" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="13" font-weight="800" fill="#FFFFFF">INSIDE</text>
-  <text x="114" y="121" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="15" font-weight="900" fill="#C81E1E">THE IOM</text>
-
-  <text x="176" y="102" font-family="DejaVu Sans, Arial, sans-serif" font-size="24" font-weight="800" fill="#FFFFFF" letter-spacing="1.5">INSIDETHEIOM</text>
-  <text x="176" y="128" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" font-weight="600" fill="#D4D4D8" letter-spacing="2">${dateLabel}</text>
+  <!-- Official InsideTheIOM Circular Seal -->
+  <circle cx="${sealCx}" cy="${sealCy}" r="${sealR}" fill="#0B0B0D"/>
+  <circle cx="${sealCx}" cy="${sealCy}" r="${sealR - 5}" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="1.5"/>
+  <text fill="#FFFFFF" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="700" letter-spacing="1.8">
+    <textPath href="#sealTopArc" startOffset="50%" text-anchor="middle">INSIDE THE</textPath>
+  </text>
+  <text fill="#FFFFFF" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="11" font-weight="700" letter-spacing="1.6">
+    <textPath href="#sealBotArc" startOffset="50%" text-anchor="middle">ISLE OF MAN</textPath>
+  </text>
 
   <!-- Top-right Category / Breaking Pill -->
-  <rect x="${WIDTH - 312}" y="78" width="240" height="46" rx="6" fill="${isBreaking ? "#C81E1E" : "#18181B"}" stroke="${isBreaking ? "#C81E1E" : "#3F3F46"}" stroke-width="2"/>
-  <text x="${WIDTH - 192}" y="108" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="18" font-weight="800" fill="#FFFFFF" letter-spacing="1.8">${isBreaking ? "BREAKING NEWS" : category.slice(0, 18)}</text>
+  <rect x="${WIDTH - 312}" y="98" width="240" height="46" rx="6" fill="${isBreaking ? "#C81E1E" : "#18181B"}" stroke="${isBreaking ? "#C81E1E" : "#3F3F46"}" stroke-width="2"/>
+  <text x="${WIDTH - 192}" y="128" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="18" font-weight="800" fill="#FFFFFF" letter-spacing="1.8">${isBreaking ? "BREAKING NEWS" : category.slice(0, 18)}</text>
 
   <!-- Red Editorial Accent Bar -->
   <rect x="72" y="${headlineStartY - 72}" width="96" height="8" rx="4" fill="#C81E1E"/>
@@ -161,15 +185,25 @@ export async function renderServerGraphicPng(params: {
   ${supportSvg}
 
   <!-- Footer Branding -->
-  <line x1="72" y1="1220" x2="${WIDTH - 72}" y2="1220" stroke="#27272A" stroke-width="2"/>
-  <rect x="72" y="1244" width="290" height="48" rx="24" fill="#C81E1E"/>
-  <text x="217" y="1275" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="21" font-weight="800" fill="#FFFFFF" letter-spacing="0.5">insidetheiom.com</text>
-  <text x="${WIDTH - 72}" y="1274" text-anchor="end" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" font-weight="600" fill="#A1A1AA">@insidetheiom</text>
-  ${credit ? `<text x="${WIDTH - 72}" y="1308" text-anchor="end" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#71717A">${credit}</text>` : ""}
+  <line x1="72" y1="1205" x2="${WIDTH - 72}" y2="1205" stroke="#27272A" stroke-width="2"/>
+  <rect x="${(WIDTH - 280) / 2}" y="1228" width="280" height="48" rx="24" fill="#C81E1E"/>
+  <text x="${WIDTH / 2}" y="1260" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="22" font-weight="700" fill="#FFFFFF" letter-spacing="0.4">insidetheiom.com</text>
+  <text x="${WIDTH / 2}" y="1302" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="16" font-weight="600" fill="#A1A1AA">${dateLabel} · @insidetheiom${credit ? " · " + credit : ""}</text>
 </svg>`;
 
+    const composites: Array<{ input: Buffer; top: number; left: number }> = [
+      { input: Buffer.from(overlaySvg), top: 0, left: 0 },
+    ];
+    if (logoOverlay) {
+      composites.push({
+        input: logoOverlay,
+        top: sealCy - Math.round(logoSize / 2),
+        left: sealCx - Math.round(logoSize / 2),
+      });
+    }
+
     const pngBuffer = await baseImage
-      .composite([{ input: Buffer.from(overlaySvg), top: 0, left: 0 }])
+      .composite(composites)
       .png({ compressionLevel: 9 })
       .toBuffer();
 
